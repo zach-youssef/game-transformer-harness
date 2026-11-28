@@ -113,6 +113,25 @@ def cell(obs: np.ndarray, button: int) -> list[int]:
     return list(obs[0, button * 20 + 10])
 
 
+def test_area_copies_a_named_state_area(testcore_path: Path, tmp_path: Path):
+    """`RetroEnv.area` copies the test core's owner plane (docs/libretro.md, "Test core"; its
+    areas need the sprite list on): a u16 per pixel of the last frame, the square's code
+    wherever the square's white shows (its marker covers the centre); None for a name the
+    core doesn't have."""
+    text = config().to_toml() + '\n[core_options]\ngth_testcore_sprites = "on"\n'
+    game = _native.GameConfig.parse(text, "test config")
+    with retro_env(testcore_path, tmp_path, game) as env:
+        obs, _ = env.reset(seed=0)
+        area = env.area("gth_testcore owner plane")
+        assert area is not None
+        plane = np.frombuffer(area, np.uint16).reshape(HEIGHT, WIDTH)
+        square = (obs == [255, 255, 255]).all(axis=2)
+        assert square.any() and ((plane == 0xFF00) == square).all()
+        assert env.area("no such area") is None
+        env.step(act(RIGHT))
+        assert env.area("gth_testcore owner plane") != area, "a copy, taken at the call"
+
+
 def test_reset_runs_the_script_and_frameskip_frames_and_steps_hold_slots(env: RetroEnv):
     obs, info = env.reset(seed=0)
     assert obs.shape == (HEIGHT, WIDTH, 3) and obs.dtype == np.uint8

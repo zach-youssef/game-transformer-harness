@@ -111,6 +111,9 @@ path, so the env imports it from `_native` directly.
   the episode condition on them, returning `(ram, terminated)`: one call per step for both.
   `check_ram(config)` raises if a variable isn't in the core's memory (`RetroEnv` calls it
   once after loading). `run_inputs(inputs)` plays a reset script.
+- `area(name)` copies a named state area (docs/libretro.md, "Named areas"), such as Psikyo's
+  `Palette` or owner plane, or returns None; `RetroEnv.area` passes it on. Like `memory(id)`,
+  it is for labels and tests, never a policy's input.
 - `close()` drops the `gth_core::Core`, which unloads it and frees the process's one core slot
   (architecture.md, "One core per process"); later calls raise `ValueError`. Dropping the
   Python object does the same, but only when the garbage collector gets to it, so code that

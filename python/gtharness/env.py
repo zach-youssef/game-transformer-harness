@@ -486,6 +486,12 @@ class RetroEnv(gym.Env[Observation, Action]):
         ``info["ram"]``, for tools and tests, never for a policy."""
         return self._core.memory(memory_id)
 
+    def area(self, name: str) -> bytes | None:
+        """A copy of the core's state area ``name`` (docs/libretro.md, "Named areas"), or None
+        if it has none: a board's palette or owner plane, for labels and tests, never for a
+        policy."""
+        return self._core.area(name)
+
     def system_info(self) -> dict[str, str]:
         """The core's library name, version and content extensions."""
         return self._core.system_info()

@@ -413,6 +413,16 @@ impl Core {
             .map(|memory| PyBytes::new(py, memory)))
     }
 
+    /// A copy of the core's state area `name` (docs/libretro.md, "Named areas"), or `None` if
+    /// it has none. For labels and tests, never for a policy.
+    fn area<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+    ) -> errors::Result<Option<Bound<'py, PyBytes>>> {
+        Ok(self.core()?.area(name).map(|area| PyBytes::new(py, area)))
+    }
+
     /// The core's name, version and content extensions, sorted by key.
     fn system_info(&mut self) -> errors::Result<BTreeMap<&'static str, String>> {
         let info = self.core()?.system_info();
