@@ -465,7 +465,8 @@ and writes the members and `meta.json` exactly as an export does. What differs:
   chose is known exactly).
 - `ram_names` are the dataset's per-sample values, not RAM variables: the step's reward and
   its terminal flag (`reward`, `terminal`), read with the `dataset_reward` reward
-  (docs/training.md, "Rewards and returns-to-go").
+  (docs/training.md, "Rewards and returns-to-go"), then any the importer adds (RL
+  Unplugged's `unclipped_reward`).
 - One shard holds one episode, or the part of one that the imported slice covers:
   `terminated` says whether its last sample ends the episode, and `episode_id` is the
   episode's index in the source file.
@@ -565,6 +566,10 @@ Format, as read from Pong run 1 (2026-11-28):
   after 0 starts mid-game (Pong checkpoints 1 and 49: no reset frame, a partial return).
   The run's very first episode (checkpoint 0, episode 0) still starts with Dopamine's 3 zero
   padding transitions, which the other episodes don't have.
+- A file's last episode can go on into the next file: Pong run 1's file 0 holds 706 episodes
+  and 997,885 steps, and its last episode (60 steps) ends with discount 1. Every episode's
+  `episode_return` is the sum of its `unclipped_rewards` (and `clipped_episode_return` of its
+  `clipped_rewards`); Pong's rewards are -1, 0 or 1, so for it the two columns are the same.
 
 `gth_datasets::read_rlu_slice` reads a contiguous slice of a file's steps (counted over its
 records in order). It inflates the stream up to the slice's end (gzip can't seek), checks
@@ -578,3 +583,49 @@ both CRCs and the features of every record it reads, and decodes only the slice'
 
 Rust: the frames are per-frame work, the formats are small and stable, and it adds one
 well-used crate.
+
+`gtharness.importers.rl_unplugged` (`gth import-rlu <file>`) writes the steps `--start` to
+`--start + --count` of one file (counted over its records in order, padding included) as
+shards, one per episode piece, through `read_rlu_slice` and `write_dataset_shard`. The
+shards are DQN-Replay's, with these differences:
+
+| Shard field | From the dataset |
+|---|---|
+| Frames | The `observations` PNGs: the same Dopamine `AtariPreprocessing` frames as DQN-Replay's (ALE's grayscale palette, not `RetroEnv`'s BT.601 luma of the RGB frame; the maximum of each step's last two frames; 84x84 with OpenCV's `INTER_AREA`; no crop, orientation 0). `obs_size` is the PNGs' size. |
+| `direction`, `buttons` | `actions` through `--game`'s `atari_minimal_actions` and `GameConfig.from_atari`, as DQN-Replay's. |
+| `ram`: `reward`, `terminal`, `unclipped_reward` | `clipped_rewards` (so `dataset_reward` reads what DQN-Replay's shards hold, and what the agent was trained on), the terminal flag (discount 0), and `unclipped_rewards`, the game's own score change. Both rewards must be whole numbers. |
+| `frameskip`, `fps` | 4 and 60, with sticky actions (0.25), as DQN-Replay's. |
+| `episode_frame` | 4 frames per step since the episode's start, padding excluded. A checkpoint's first episode after the run's first began in the file before: it counts from the record's start, and `dataset.episode_start_known` is false. |
+| `episode_id`, `terminated` | The record's `episode_idx`, and whether the shard's last step has discount 0 (a file's last episode can go on into the next file). |
+| `source_id`, `dataset` | `rlu-<Game>-<run>-ckpt<N>`; `dataset` has `name`, `url`, `game`, `run`, `file`, `checkpoint` (the record's `checkpoint_idx`), `record`, `episode_length` (the record's steps, padding included), `first` (the shard's first file step), `first_episode_step` (its step in the record), `episode_start_known`, `sticky_action_probability`, `reward_clip` and `palette` (`ale`). |
+
+The importer drops the run's first episode's 3 padding steps after checking they are zero
+(frame, action, rewards), and refuses the slice if one isn't. It also refuses an episode
+whose first step looks like padding (an all-zero frame, NOOP, no reward) where the rule
+says there is none, when the slice covers that first step (a slice starting later in the
+episode isn't checked), and a record whose `checkpoint_idx` isn't the file's number. It
+checks everything before writing and refuses existing shards, and `--verify` checks what
+DQN-Replay's does plus the `unclipped_reward` column; the summary adds
+`unclipped_reward_sum`. A gzip stream that is cut short or corrupt (an interrupted download)
+is a `ConfigError` like any other file not in the format.
+
+The checkpoint question: every record carries its `checkpoint_idx`, and file `N` holds only
+checkpoint `N`, so the last 20% of a run (JOWA's fine-tuning pool, Cheng et al. 2025) is files
+40-49, and a shard's `dataset.checkpoint` says where it came from. Sampling 5,000 single
+steps uniformly from those files is still many one-step slices, as with DQN-Replay; each slice
+inflates its file up to the slice's end.
+
+`scripts/fetch-rlu-atari.sh <Game> <run> <dest> <budget_bytes> <file>...` prints the files'
+sizes and copies them to `<dest>/<Game>/` only when the total is within the budget. It
+exits 0 when copied, 1 when the total is over the budget (nothing is copied), and 2 on a
+usage error or when `gsutil du` fails (not signed in, a missing file). It needs `gcloud auth
+login`. To fetch, import and check a 5,000-step slice of Pong's run 1, file 0 (on 2026-11-28
+a 14 s download of 350 MB and a 1.5 s import: 4,997 samples after 3 padding steps, 5 episodes
+and the start of a sixth, every check matching, and the frames identical to Pillow's decoding
+of the PNGs):
+
+```sh
+scripts/fetch-rlu-atari.sh Pong 1 <downloads> 1000000000 0
+gth import-rlu <downloads>/Pong/run_1-00000-of-00050 --game atari-pong \
+    --start 0 --count 5000 --out <shards> --chunk-samples 256 --verify
+```
