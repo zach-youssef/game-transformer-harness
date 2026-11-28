@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use gth_config::{Action, ActionSpace, Direction};
 use gth_frame::{Color, Filter, Pipeline, Rect, Rotation};
-use gth_sprites::{Sprite, SpriteStream};
+use gth_sprites::{MaskCodes, Sprite, SpriteStream};
 use rawzip::ZipArchiveWriter;
 use serde::{Deserialize, Serialize};
 
@@ -23,7 +23,7 @@ use crate::replay::Replayer;
 use crate::{Error, Result, format_error, io_error};
 
 /// The shard format version this build writes (`meta.json`'s `shard_version`).
-pub const SHARD_VERSION: u32 = 4;
+pub const SHARD_VERSION: u32 = 5;
 
 /// zstd level of the frame chunks. Frames are written once per export and read every epoch,
 /// so decompression speed (the same at every level) matters most; level 3 keeps compression
@@ -151,6 +151,10 @@ pub struct ShardOptions {
     /// labels"). The export fails, saying why, if the game has no `sprite_hw` or the core
     /// can't give its sprite list.
     pub sprites: bool,
+    /// Whether to write each sample's owner plane beside its frame (docs/recording-format.md,
+    /// "Sprite masks"). Needs `sprites`; the export fails, saying why, if the core's board
+    /// gives no plane.
+    pub sprite_masks: bool,
     /// The exporting harness build (`_native.build_info()`).
     pub harness: BTreeMap<String, String>,
 }
@@ -217,6 +221,10 @@ pub struct ShardMeta {
     pub sprite_chunk_frames: Option<u32>,
     #[serde(default)]
     pub sprite_chunks: Option<u32>,
+    /// What the codes of the sample owner planes (`spritemask_00000.zst`, ...) mean, or `None`
+    /// when the shard holds none (and before version 5).
+    #[serde(default)]
+    pub sprite_mask_codes: Option<SpriteMaskCodes>,
     /// The recording's `meta.toml`; for `idm` and `dataset` shards, `None`.
     pub recording: Option<Meta>,
     /// For `dataset` shards, where in the dataset the samples come from (each importer's
@@ -226,6 +234,32 @@ pub struct ShardMeta {
     pub dataset: Option<serde_json::Map<String, serde_json::Value>>,
     /// The exporting harness build.
     pub harness: BTreeMap<String, String>,
+}
+
+/// `meta.json`'s `sprite_mask_codes`: [`gth_sprites::MaskCodes`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SpriteMaskCodes {
+    /// Nothing but the background colour reached the pixel.
+    pub backdrop: u16,
+    /// Sprite `i` of the sample's list (frame index `episode_frame - 1`) is `first_sprite + i`.
+    pub first_sprite: u16,
+    /// The board's other layers, by name.
+    pub layers: BTreeMap<String, u16>,
+}
+
+impl From<&MaskCodes> for SpriteMaskCodes {
+    fn from(codes: &MaskCodes) -> SpriteMaskCodes {
+        SpriteMaskCodes {
+            backdrop: codes.backdrop,
+            first_sprite: codes.first_sprite,
+            layers: codes
+                .layers
+                .iter()
+                .map(|&(name, code)| (name.into(), code))
+                .collect(),
+        }
+    }
 }
 
 fn rgb_channels() -> u32 {
@@ -253,6 +287,11 @@ pub struct ShardSummary {
 /// The member holding frame chunk `index`.
 pub fn chunk_name(index: u32) -> String {
     format!("frames_{index:05}.zst")
+}
+
+/// The member holding the owner planes of frame chunk `index`'s samples.
+pub fn sprite_mask_chunk_name(index: u32) -> String {
+    format!("spritemask_{index:05}.zst")
 }
 
 /// The member holding sprite chunk `index`.
@@ -354,14 +393,39 @@ fn write_shard(
     } else {
         None
     };
+    // Each kept sample's owner plane, chunked as its frame (`mask_chunk` mirrors `chunk`).
+    let mut mask_codes = None;
+    let mut mask_chunk = Vec::new();
+    let mut mask_len = 0;
+    if options.sprite_masks {
+        let Some(sprites) = sprites.as_mut() else {
+            return Err(mismatch(
+                replayer,
+                "sprite masks need the sprite lists (sprites)".into(),
+            ));
+        };
+        let codes = sprites
+            .stream
+            .bind_masks(replayer.core_mut())
+            .map_err(|error| error.to_string());
+        let codes = codes.map_err(|reason| mismatch(replayer, reason))?;
+        mask_codes = Some(SpriteMaskCodes::from(codes));
+        let [width, height] = sprites.stream.screen();
+        mask_len = 2 * width as usize * height as usize;
+        let len = mask_len.saturating_mul(chunk_samples);
+        mask_chunk
+            .try_reserve_exact(len)
+            .map_err(|error| mismatch(replayer, format!("a mask chunk of {len} bytes: {error}")))?;
+    }
 
-    let mut write_chunk = |zip: &mut ZipArchiveWriter<_>, chunk: &mut Vec<u8>, index: u32| {
-        compressed.clear();
-        compressed.reserve(zstd::zstd_safe::compress_bound(chunk.len()));
-        compressor.compress_to_buffer(chunk.as_slice(), &mut compressed)?;
-        chunk.clear();
-        write_member(zip, &chunk_name(index), &compressed)
-    };
+    let mut write_chunk =
+        |zip: &mut ZipArchiveWriter<_>, chunk: &mut Vec<u8>, name: &str| -> io::Result<()> {
+            compressed.clear();
+            compressed.reserve(zstd::zstd_safe::compress_bound(chunk.len()));
+            compressor.compress_to_buffer(chunk.as_slice(), &mut compressed)?;
+            chunk.clear();
+            write_member(zip, name, &compressed)
+        };
 
     loop {
         // The list the next frame draws, read before it runs (gth_sprites).
@@ -404,8 +468,13 @@ fn write_shard(
             }
             if last_kept != Some(observation.index) {
                 chunk.truncate(chunk.len() - frame_len);
+                mask_chunk.truncate(mask_chunk.len() - mask_len);
             } else if chunk.len() == chunk_len {
-                write_chunk(&mut zip, &mut chunk, frame_chunks).map_err(io)?;
+                write_chunk(&mut zip, &mut chunk, &chunk_name(frame_chunks)).map_err(io)?;
+                if mask_codes.is_some() {
+                    let name = sprite_mask_chunk_name(frame_chunks);
+                    write_chunk(&mut zip, &mut mask_chunk, &name).map_err(io)?;
+                }
                 frame_chunks += 1;
             }
         }
@@ -426,6 +495,13 @@ fn write_shard(
                 None => pipeline.render(frame, &mut chunk[at..]),
             })
             .map_err(|error| mismatch(replayer, error.to_string()))?;
+        // The owner plane of the step's last frame, whose list `sprites` read before it ran.
+        if let Some(sprites) = sprites.as_ref().filter(|_| mask_codes.is_some()) {
+            sprites
+                .stream
+                .read_mask(replayer.core_mut(), &sprites.list, &mut mask_chunk)
+                .map_err(|error| mismatch(replayer, error.to_string()))?;
+        }
         let ram = replayer.read_ram_vars()?;
         pending = Some(Observation {
             index: observations,
@@ -439,9 +515,14 @@ fn write_shard(
     // The last observation has no following frame, so no action: it isn't a sample.
     if pending.is_some() {
         chunk.truncate(chunk.len() - frame_len);
+        mask_chunk.truncate(mask_chunk.len() - mask_len);
     }
     if !chunk.is_empty() {
-        write_chunk(&mut zip, &mut chunk, frame_chunks).map_err(io)?;
+        write_chunk(&mut zip, &mut chunk, &chunk_name(frame_chunks)).map_err(io)?;
+        if mask_codes.is_some() {
+            let name = sprite_mask_chunk_name(frame_chunks);
+            write_chunk(&mut zip, &mut mask_chunk, &name).map_err(io)?;
+        }
         frame_chunks += 1;
     }
 
@@ -496,6 +577,7 @@ fn write_shard(
         sprite_screen: sprites.as_ref().map(|s| s.stream.screen()),
         sprite_chunk_frames: sprites.as_ref().map(|_| SPRITE_CHUNK_FRAMES),
         sprite_chunks: sprites.as_ref().map(|s| s.chunks),
+        sprite_mask_codes: mask_codes,
         recording: Some(recording.meta.clone()),
         dataset: None,
         harness: options.harness.clone(),
@@ -727,6 +809,7 @@ fn write_dataset_shard(
         sprite_screen: None,
         sprite_chunk_frames: None,
         sprite_chunks: None,
+        sprite_mask_codes: None,
         recording: None,
         dataset: Some(meta.dataset.clone()),
         harness: harness.clone(),
@@ -958,6 +1041,14 @@ fn npy(descr: &str, shape: &[usize], data: &[u8]) -> Vec<u8> {
 /// is corrupt or another size.
 pub fn decode_frames(data: &[u8], out: &mut [u8], path: &Path) -> Result<()> {
     decode_exact(data, out, path, "frame chunk")
+}
+
+/// Decodes an owner-plane chunk (`spritemask_00000.zst`, a member of the shard at `path`)
+/// into `out`, which must be exactly its size: `samples * height * width * 2` bytes of
+/// little-endian u16 codes over `sprite_screen`. Fails with [`Error::Format`] like
+/// [`decode_frames`].
+pub fn decode_sprite_masks(data: &[u8], out: &mut [u8], path: &Path) -> Result<()> {
+    decode_exact(data, out, path, "sprite mask chunk")
 }
 
 /// Decodes a sprite chunk (a member of the shard at `path`) holding `records` records

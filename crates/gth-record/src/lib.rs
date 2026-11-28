@@ -22,9 +22,9 @@ pub use recorder::{Recorder, RecordingInfo};
 pub use replay::{Recording, Replayer, Stopped};
 pub use shard::{
     DatasetMeta, DatasetSamples, FRAME_ZSTD_LEVEL, KeepAll, Playing, SHARD_VERSION,
-    SPRITE_CHUNK_FRAMES, SampleFilter, ShardMeta, ShardOptions, ShardSummary, StepInfo, Steps,
-    chunk_name, decode_frames, decode_sprites, export, filter_by_name, sprite_chunk_name,
-    write_dataset,
+    SPRITE_CHUNK_FRAMES, SampleFilter, ShardMeta, ShardOptions, ShardSummary, SpriteMaskCodes,
+    StepInfo, Steps, chunk_name, decode_frames, decode_sprite_masks, decode_sprites, export,
+    filter_by_name, sprite_chunk_name, sprite_mask_chunk_name, write_dataset,
 };
 
 /// Everything that can go wrong writing, reading or replaying a recording. Not

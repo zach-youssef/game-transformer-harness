@@ -83,6 +83,7 @@ def shard(testcore_path: Path, testcore_data: Path, tmp_path: Path, zstd_raw_fra
         maxpool=False,
         grayscale=False,
         sprites=False,
+        sprite_masks=False,
     )
     (result,) = export_shards(
         [recording], tmp_path / "shards", testcore_data, options, jobs=1, core_path=testcore_path

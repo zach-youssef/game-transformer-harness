@@ -189,7 +189,7 @@ GTH_ROM_DIR=~/roms uv run gth capture data gunbird --out runs/captures --script 
     --seed 0 --frames 36000 --frameskip 1 --license CC-BY-NC-4.0 --checks-every 60
 GTH_ROM_DIR=~/roms uv run gth export-shards data runs/captures/*.gthrec --out runs/shards \
     --obs-size 224 320 --crop none --orientation 0 --frameskip 1 --filter all \
-    --chunk-samples 256 --sprites yes --maxpool no --grayscale no
+    --chunk-samples 256 --sprites yes --sprite-masks yes --maxpool no --grayscale no
 ```
 
 (and the same for `s1945`). Native size and every frame keep the sprite boxes in observation
@@ -231,6 +231,7 @@ One shard is one `.npz` file: a zip archive whose members are stored uncompresse
 | `direction.npy`, `buttons.npy`, `ram.npy`, `episode_frame.npy`, `segment.npy`, `confidence.npy` | The per-sample arrays (below). |
 | `frame_direction.npy`, `frame_buttons.npy`, `frame_labelled.npy` | The per-frame arrays (below). |
 | `sprite_offsets.npy`, `sprites_00000.zst`, ... | Only with sprite lists: every replayed frame's hardware sprite list (below, "Sprite labels"). |
+| `spritemask_00000.zst`, ... | Only with sprite masks: each sample's owner plane, chunked as the frames (below, "Sprite masks"). |
 | `meta.json` | The per-shard fields (below). |
 
 Frames are chunked rather than stored one per member, because consecutive frames of a game
@@ -281,7 +282,7 @@ work at the emulator's rate or need the presses between observations; sample i's
 
 | Field | Meaning |
 |---|---|
-| `shard_version` | `gth_record::SHARD_VERSION` (4). Version 3 is version 4 without `dataset` (so without imported shards); version 2 is version 3 without `maxpool`, `grayscale` and `channels` (RGB, not pooled); version 1 is version 2 without the `sprite_*` fields and members. `Shard` reads all four. |
+| `shard_version` | `gth_record::SHARD_VERSION` (5). Version 4 is version 5 without `sprite_mask_codes` (so without sprite masks); version 3 is version 4 without `dataset` (so without imported shards); version 2 is version 3 without `maxpool`, `grayscale` and `channels` (RGB, not pooled); version 1 is version 2 without the `sprite_*` fields and members. `Shard` reads all five. |
 | `source_id` | The recording's directory name, or the video's id. |
 | `episode_id` | The episode's index in its source: 0 for a recording, which holds one episode. |
 | `game_id`, `fps` | From the recording. |
@@ -298,6 +299,7 @@ work at the emulator's rate or need the presses between observations; sample i's
 | `sprite_hw` | The board whose sprite lists the shard holds (the recording's `game.toml` `sprite_hw`), or `null` without sprite lists; then the other `sprite_*` fields are `null` too. |
 | `sprite_screen` | `[width, height]` of the native screen the sprite coordinates are in (the board's screen, which binding checks is the core's `base_width` and `base_height`, so a rotated core output is refused): before `crop`, `orientation` and the resize. |
 | `sprite_chunk_frames`, `sprite_chunks` | Frames per sprite chunk (`gth_record::SPRITE_CHUNK_FRAMES`, 4096; the last holds the rest), and chunk count. |
+| `sprite_mask_codes` | With sprite masks, what the owner planes' codes mean: `{"backdrop": 0, "first_sprite": 1, "layers": {name: code}}` (below, "Sprite masks"); `null` without. |
 | `recording` | The recording's `meta.toml` as JSON (license, player, core, content, the recording harness build); `null` for `idm` and `dataset` shards. |
 | `dataset` | For `dataset` shards, where in the dataset the samples come from: each importer's fields (below, "Imported datasets"); `null` otherwise. |
 | `harness` | The exporting harness build (`_native.build_info()`). |
@@ -358,6 +360,37 @@ has no `sprite_hw`; a core that can't give the list (a stock core without the na
 interface, or a game whose board areas it lacks) fails that recording's export with the
 reason, leaving no shard.
 
+#### Sprite masks
+
+A box says where a sprite is, not what of it the player sees: a box of mostly transparent
+tiles, a sprite under a later one, or one drawn under a higher tilemap shows few pixels or
+none. `--sprite-masks yes` (which needs `--sprites yes`) adds each sample's **owner plane**:
+per native pixel of `sprite_screen`, the code of what the sample's frame drew last there,
+after priority. The board's renderer writes it beside each colour write (for Psikyo, our
+FBNeo fork's `PLOTPIXEL`, docs/cores.md, "Forks"), and `gth-sprites` reads it through the
+named area the board's decoder names (`SpriteStream::bind_masks`, `read_mask`).
+
+| Code | Pixel |
+|---|---|
+| `backdrop` (0) | Nothing drawn but the background colour. |
+| `first_sprite + i` (1 + i) | Opaque pixel of entry `i` of the sample's sprite list: frame index `episode_frame - 1` (`Shard.sample_sprites`), the list read before the frame the observation shows. |
+| `layers[name]` | The board's other layers. Psikyo: `tilemap0` 0xFF00 and `tilemap1` 0xFF01; the test core: `square` 0xFF00, `buttons` 0xFF01. |
+
+A plane holding any other code (one past the list's end) fails the export: the plane and the
+list would be out of step. With `maxpool`, the plane is the step's last frame's, which the
+observation pools with the frame before it.
+
+`spritemask_00000.zst`, ... hold the planes of frame chunk c's samples (the same samples,
+`chunk_samples` per member, the last the rest): one zstd frame (level 3) of
+`uint16[n, height, width]`, little-endian, row-major. Planes are mostly long runs of one code,
+so they compress well.
+
+`gtharness.shards` reads them: `Shard.sprite_masks(chunk)` and `Shard.sprite_mask(sample)`
+decode, `Shard.sprite_mask_codes` gives the codes, and `visible_px(planes, len(list), codes)`
+(`int64[..., sprites]`, pixels of each listed sprite that reach the screen), `sprite_visible`
+and `layer_mask` turn planes into masks. Like the lists, masks are labels, never a policy's
+input.
+
 ### Labels and samples
 
 Observations are taken at the recording's own step ends (`Steps::Recorded`) or every k
@@ -404,7 +437,8 @@ is whole; a desync or any error removes the partial file.
 writes `DIR/<recording>.npz` for each recording. Every choice that shapes the samples is a
 required option: `--obs-size H W`, `--crop game|none|X Y W H`, `--orientation game|0|90|270`
 (`game` takes each recording's `game.toml`), `--frameskip N|recorded`, `--filter
-all|playing`, `--chunk-samples N`, `--sprites yes|no` (above, "Sprite labels"),
+all|playing`, `--chunk-samples N`, `--sprites yes|no` and `--sprite-masks yes|no` (above,
+"Sprite labels"),
 `--maxpool yes|no` and `--grayscale yes|no` (as `RetroEnv`'s); only `--interpolation`
 defaults (`area`, as `RetroEnv`). Content, BIOS files and the core are found as `RetroEnv.from_game` finds them.
 A shard doesn't carry `[branch]`: to keep rewind clips (deaths) out of a training set, or

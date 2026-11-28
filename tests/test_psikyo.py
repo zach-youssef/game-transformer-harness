@@ -131,6 +131,7 @@ def test_sprite_labels_are_the_frame_s_own(game_id, rom, core, tmp_path):
         maxpool=False,
         grayscale=False,
         sprites=True,
+        sprite_masks=False,
     )
     (result,) = export_shards(
         env.recordings, tmp_path / "shards", data, options, jobs=1, rom_dir=content.parent,
@@ -208,6 +209,7 @@ def test_captures_export_with_sprite_labels(game_id, rom, core, tmp_path):
         maxpool=False,
         grayscale=False,
         sprites=True,
+        sprite_masks=False,
     )
     results = export_shards(
         recordings, tmp_path / "shards", data, options, jobs=3, rom_dir=content.parent,

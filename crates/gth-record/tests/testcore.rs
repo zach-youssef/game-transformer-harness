@@ -548,6 +548,7 @@ fn a_recording_exports_to_a_shard_of_its_steps() {
         steps,
         chunk_samples: NonZeroU32::new(16).unwrap(),
         sprites: false,
+        sprite_masks: false,
         harness: BTreeMap::from([("version".into(), "test".into())]),
     };
     let out = dir.0.join("export.npz");
@@ -884,6 +885,7 @@ fn an_export_that_fails_leaves_no_shard() {
         steps: gth_record::Steps::Every(NonZeroU32::new(1).unwrap()),
         chunk_samples: NonZeroU32::new(8).unwrap(),
         sprites: false,
+        sprite_masks: false,
         harness: BTreeMap::new(),
     };
     let error =
@@ -986,6 +988,7 @@ fn sprite_options(steps: gth_record::Steps) -> gth_record::ShardOptions {
         steps,
         chunk_samples: NonZeroU32::new(64).unwrap(),
         sprites: true,
+        sprite_masks: false,
         harness: BTreeMap::new(),
     }
 }
@@ -1119,6 +1122,125 @@ fn a_sprite_export_without_a_sprite_stream_says_why() {
         "{error}"
     );
     assert!(!out.exists());
+}
+
+/// Each kept sample's owner plane (docs/recording-format.md, "Sprite masks"): the plane of
+/// the frame its observation shows, chunked as the frames, whose sprite codes index the list
+/// read before that frame.
+#[test]
+fn a_shard_holds_each_sample_s_owner_plane() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let game = sprite_game();
+    let frames = 400;
+    let (path, _) = record_game(&game, &dir.0, frames, 60, &mut Rng(5));
+    let content = content(&dir.0);
+    let out = dir.0.join("masks.npz");
+    let options = gth_record::ShardOptions {
+        chunk_samples: NonZeroU32::new(16).unwrap(),
+        sprite_masks: true,
+        ..sprite_options(gth_record::Steps::Every(NonZeroU32::new(3).unwrap()))
+    };
+    let mut replayer = replay_game(&game, &path, &content).unwrap();
+    let summary =
+        gth_record::export(&mut replayer, &options, &mut gth_record::KeepAll, &out).unwrap();
+    drop(replayer);
+    let members = shard_members(&out);
+    let meta: gth_record::ShardMeta = serde_json::from_slice(&members["meta.json"]).unwrap();
+    assert_eq!(meta.shard_version, 5);
+    assert_eq!(
+        meta.sprite_mask_codes,
+        Some(gth_record::SpriteMaskCodes {
+            backdrop: 0,
+            first_sprite: 1,
+            layers: BTreeMap::from([("buttons".into(), 0xFF01), ("square".into(), 0xFF00)]),
+        })
+    );
+    let episode_frame: Vec<u64> = npy_data(&members["episode_frame.npy"])
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| u64::from_le_bytes(*b))
+        .collect();
+    assert_eq!(episode_frame.len() as u64, summary.samples);
+    // Some samples are dropped as unlabelled, so the planes follow the kept samples.
+    assert!(
+        summary.unlabelled > 0,
+        "the recording presses start or select"
+    );
+
+    // The direct replay's planes after each frame, with the list read before it.
+    let recording = Recording::open(&path).unwrap();
+    let mut core = load(&game, &content);
+    core.unserialize(&recording.start_state).unwrap();
+    let mut stream =
+        gth_sprites::SpriteStream::bind(gth_config::SpriteHw::Testcore, &mut core).unwrap();
+    stream.bind_masks(&mut core).unwrap();
+    let (mut list, mut planes) = (Vec::new(), BTreeMap::new());
+    for (i, input) in recording.inputs.iter().enumerate() {
+        stream.read(&mut core, &mut list).unwrap();
+        core.run_frames(1, input.buttons);
+        let frame = i as u64 + 1;
+        if episode_frame.contains(&frame) {
+            let mut plane = Vec::new();
+            stream.read_mask(&mut core, &list, &mut plane).unwrap();
+            planes.insert(frame, plane);
+        }
+    }
+    drop(core);
+    let expected: Vec<u8> = episode_frame
+        .iter()
+        .flat_map(|f| &planes[f])
+        .copied()
+        .collect();
+    // Some planes show a sprite over the square (lives markers are drawn over it at times).
+    assert!(
+        expected
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|c| u16::from_le_bytes(*c) == 2)
+    );
+
+    let plane_len = 320 * 240 * 2;
+    let mut decoded = Vec::new();
+    for chunk in 0..meta.frame_chunks {
+        assert!(members.contains_key(&gth_record::chunk_name(chunk)));
+        let samples = (summary.samples as usize - 16 * chunk as usize).min(16);
+        let mut out_chunk = vec![0; samples * plane_len];
+        gth_record::decode_sprite_masks(
+            &members[&gth_record::sprite_mask_chunk_name(chunk)],
+            &mut out_chunk,
+            &out,
+        )
+        .unwrap();
+        decoded.extend(out_chunk);
+    }
+    assert!(!members.contains_key(&gth_record::sprite_mask_chunk_name(meta.frame_chunks)));
+    assert!(
+        decoded == expected,
+        "the shard's planes differ from the replay's"
+    );
+
+    // Masks need the lists.
+    let no_sprites = gth_record::ShardOptions {
+        sprites: false,
+        ..options
+    };
+    let mut replayer = replay_game(&game, &path, &content).unwrap();
+    let error = gth_record::export(
+        &mut replayer,
+        &no_sprites,
+        &mut gth_record::KeepAll,
+        &out_path(&dir),
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("sprite masks need the sprite lists"),
+        "{error}"
+    );
 }
 
 /// Records `frames` frames from the reset script's end, A (the test core's scoring button)

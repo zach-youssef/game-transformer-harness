@@ -149,7 +149,7 @@ cores in tests and CI: video, input, RAM, core options and savestates, with no R
   byte, then 9 entries of x, y (i16) and width, height (u8), little-endian. As with Psikyo's
   lists, reading it between frames gives what the next frame draws. The second area, `gth_testcore
   owner plane`, is an owner plane like our FBNeo fork's Psikyo one (docs/recording-format.md,
-  "Sprite labels"): 320 x 240 native-endian u16 codes of what drew each pixel of the last drawn
+  "Sprite masks"): 320 x 240 native-endian u16 codes of what drew each pixel of the last drawn
   frame, 0 for the background, `0xFF00` for the square, `0xFF01` for a held button's cell and
   1 + its index in the list for a marker, which a later marker covers where they overlap
   (the square's marker and a lives marker do when the square is near the top left). A

@@ -1,5 +1,5 @@
-//! `_native.export_shard`, `_native.write_dataset_shard`, `_native.decode_frames` and
-//! `_native.decode_sprites`: training shards (docs/recording-format.md, "Training shards"),
+//! `_native.export_shard`, `_native.write_dataset_shard`, `_native.decode_frames`,
+//! `_native.decode_sprites` and `_native.decode_sprite_masks`: training shards (docs/recording-format.md, "Training shards"),
 //! written by `gth_record::export` (or `gth_record::write_dataset` for imported datasets) and
 //! read back by `gtharness.shards`.
 
@@ -23,7 +23,8 @@ use crate::frame::{frames_buffer, into_frames_array};
 /// recording's own step ends when `None`; `maxpool` makes each observation the maximum of
 /// its step's last two frames and `grayscale` gives one gray channel; `filter` is `"all"` or `"playing"`; `sprites` writes
 /// every frame's sprite list, raising `ConfigError` with the reason when the game or core has
-/// none. Returns the export's counts.
+/// none, and `sprite_masks` (which needs `sprites`) each sample's owner plane, likewise.
+/// Returns the export's counts.
 /// Raises `DesyncError` if the replay desyncs, leaving no shard.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
@@ -45,6 +46,7 @@ fn export_shard<'py>(
     filter: &str,
     chunk_samples: u32,
     sprites: bool,
+    sprite_masks: bool,
 ) -> errors::Result<Bound<'py, PyDict>> {
     let steps = match frameskip {
         None => gth_record::Steps::Recorded,
@@ -76,6 +78,7 @@ fn export_shard<'py>(
         steps,
         chunk_samples,
         sprites,
+        sprite_masks,
         harness: gth_build_info::build_info_owned(),
     };
     let summary = py.detach(|| {
@@ -202,10 +205,32 @@ fn decode_sprites<'py>(
     Ok(PyBytes::new(py, &bytes))
 }
 
+/// Decodes an owner-plane chunk of the shard at `path` holding `samples` planes of
+/// `height` x `width` little-endian u16 codes into a new `uint8[samples, height, width, 2]`
+/// array, which `gtharness.shards` views as `uint16[samples, height, width]`. Raises
+/// `HarnessError` if the chunk is corrupt or holds another number of bytes.
+#[pyfunction]
+fn decode_sprite_masks<'py>(
+    py: Python<'py>,
+    data: &[u8],
+    samples: usize,
+    height: usize,
+    width: usize,
+    path: PathBuf,
+) -> errors::Result<Bound<'py, PyArray4<u8>>> {
+    let buffer = py.detach(|| {
+        let mut buffer = frames_buffer(samples, height, width, 2)?;
+        gth_record::decode_sprite_masks(data, &mut buffer, &path)?;
+        Ok::<_, errors::Error>(buffer)
+    })?;
+    Ok(into_frames_array(py, buffer, samples, height, width, 2))
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(export_shard, module)?)?;
     module.add_function(wrap_pyfunction!(write_dataset_shard, module)?)?;
     module.add_function(wrap_pyfunction!(decode_frames, module)?)?;
     module.add_function(wrap_pyfunction!(decode_sprites, module)?)?;
+    module.add_function(wrap_pyfunction!(decode_sprite_masks, module)?)?;
     Ok(())
 }

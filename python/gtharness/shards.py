@@ -5,10 +5,11 @@ A shard holds one episode at the model's observation size and rate: each sample 
 observation and the action the player chose after seeing it, and `segment` marks where
 dropped samples leave gaps. The replay and the per-frame work (rendering, compression,
 decoding) are Rust (`_native.export_shard`, `_native.decode_frames`,
-`_native.decode_sprites`); this module picks the files, runs one process per recording and
-assembles batches. Shards hold the game's RAM variables for rewards and validation, and may
-hold each frame's hardware sprite list as a training target, but `batches` leaves both out:
-neither is ever a policy's input.
+`_native.decode_sprites`, `_native.decode_sprite_masks`); this module picks the files, runs
+one process per recording and assembles batches. Shards hold the game's RAM variables for
+rewards and validation, and may hold each frame's hardware sprite list and each sample's
+owner plane (which sprite or layer drew each pixel) as training targets, but `batches` leaves
+them out: none is ever a policy's input.
 """
 
 from __future__ import annotations
@@ -32,11 +33,12 @@ from gtharness import _native
 from gtharness.env import INTERPOLATIONS, ORIENTATIONS, core_library, find_content
 from gtharness.errors import ConfigError, HarnessError
 
-SHARD_VERSION = 4
+SHARD_VERSION = 5
 """The shard format version the harness writes (`gth_record::SHARD_VERSION`)."""
-READ_VERSIONS = (1, 2, 3, 4)
-"""The shard versions `Shard` reads: version 3 is version 4 without imported datasets (no
-``dataset`` in its meta), version 2 is version 3 with RGB frames and no max-pool (no
+READ_VERSIONS = (1, 2, 3, 4, 5)
+"""The shard versions `Shard` reads: version 4 is version 5 without sprite masks (no
+``sprite_mask_codes``), version 3 is version 4 without imported datasets (no ``dataset`` in
+its meta), version 2 is version 3 with RGB frames and no max-pool (no
 ``maxpool``, ``grayscale`` or ``channels``), and version 1 is version 2 without sprite
 lists."""
 
@@ -90,6 +92,8 @@ class ShardOptions:
         grayscale: whether observations are one gray channel, as `RetroEnv`'s ``grayscale``.
         sprites: whether to write every frame's sprite list (docs/recording-format.md,
             "Sprite labels"); the game must have a ``sprite_hw`` and the core must give it.
+        sprite_masks: whether to write each sample's owner plane (docs/recording-format.md,
+            "Sprite masks"); needs ``sprites``, and a core whose board gives the plane.
 
     Raises:
         ConfigError: if a field is out of range, before anything is exported.
@@ -105,6 +109,7 @@ class ShardOptions:
     maxpool: bool
     grayscale: bool
     sprites: bool
+    sprite_masks: bool
 
     def __post_init__(self) -> None:
         def count(name: str, value: object, low: int = 1) -> None:
@@ -136,9 +141,11 @@ class ShardOptions:
         if self.filter not in _FILTERS:
             raise ConfigError(f"filter must be one of {_FILTERS}, not {self.filter!r}")
         count("chunk_samples", self.chunk_samples)
-        for name in ("maxpool", "grayscale", "sprites"):
+        for name in ("maxpool", "grayscale", "sprites", "sprite_masks"):
             if not isinstance(getattr(self, name), bool):
                 raise ConfigError(f"{name} must be True or False, not {getattr(self, name)!r}")
+        if self.sprite_masks and not self.sprites:
+            raise ConfigError("sprite_masks needs sprites: its codes index the sprite lists")
         if self.interpolation not in INTERPOLATIONS:
             raise ConfigError(
                 f"interpolation must be one of {INTERPOLATIONS}, not {self.interpolation!r}"
@@ -252,6 +259,7 @@ def _task(
         "filter": options.filter,
         "chunk_samples": options.chunk_samples,
         "sprites": options.sprites,
+        "sprite_masks": options.sprite_masks,
     }
 
 
@@ -404,6 +412,43 @@ class Shard:
         base = int(offsets[start])
         return self.sprite_chunk(chunk)[int(offsets[frame]) - base : int(offsets[frame + 1]) - base]
 
+    @property
+    def sprite_mask_codes(self) -> dict[str, Any]:
+        """What the owner planes' codes mean: ``backdrop`` (nothing but the background
+        colour), ``first_sprite`` (sprite i of the sample's list is ``first_sprite + i``) and
+        ``layers``, the board's other layers' codes by name. Raises `HarnessError` when the
+        shard holds no masks."""
+        codes = self.meta.get("sprite_mask_codes")
+        if codes is None:
+            raise HarnessError(f"{self.path}: the shard holds no sprite masks")
+        return codes
+
+    def sprite_masks(self, chunk: int) -> npt.NDArray[np.uint16]:
+        """The owner planes of frame chunk ``chunk``'s samples (`chunk_range`), decoded, as
+        ``uint16[n, height, width]`` over `sprite_screen`: per native pixel, the code
+        (`sprite_mask_codes`) of what the sample's frame drew last there. With ``maxpool``,
+        that is the step's last frame."""
+        _ = self.sprite_mask_codes  # raises when the shard holds none
+        samples = self.chunk_range(chunk)
+        width, height = self.sprite_screen
+        data = self._npz[f"spritemask_{chunk:05}.zst"]
+        planes = _native.decode_sprite_masks(data, len(samples), height, width, self.path)
+        return planes.view("<u2")[..., 0]
+
+    def sprite_mask(self, sample: int) -> npt.NDArray[np.uint16]:
+        """Sample ``sample``'s owner plane, as `sprite_masks`. Decodes its whole chunk."""
+        if not 0 <= sample < len(self):
+            raise IndexError(f"{self.path}: no sample {sample} of {len(self)}")
+        step = int(self.meta["chunk_samples"])
+        return self.sprite_masks(sample // step)[sample % step]
+
+    def sample_sprites(self, sample: int) -> npt.NDArray[np.void]:
+        """The sprite list sample ``sample``'s frame drew, whose indices its owner plane's
+        sprite codes are: frame index ``episode_frame[sample] - 1``."""
+        if not 0 <= sample < len(self):
+            raise IndexError(f"{self.path}: no sample {sample} of {len(self)}")
+        return self.sprites(int(self.episode_frame[sample]) - 1)
+
     def _sprite_meta(self, key: str) -> Any:
         if self.meta.get("sprite_hw") is None:
             raise HarnessError(f"{self.path}: the shard holds no sprite lists")
@@ -445,6 +490,46 @@ class Shard:
     @property
     def frame_labelled(self) -> npt.NDArray[np.bool_]:
         return self.label("frame_labelled")
+
+
+def visible_px(
+    planes: npt.NDArray[np.uint16], sprites: int, codes: dict[str, Any]
+) -> npt.NDArray[np.int64]:
+    """``int64[..., sprites]``: how many pixels of each of a list's ``sprites`` sprites
+    reach the screen in ``planes`` (owner planes, ``uint16[..., height, width]``, each drawn
+    from that list; `Shard.sprite_mask` and `Shard.sample_sprites`). A listed sprite at 0 is
+    hidden: transparent, covered, or off screen."""
+    first = int(codes["first_sprite"])
+    rows = planes.reshape(-1, planes.shape[-2] * planes.shape[-1])
+    # int32 (half of int64's memory) whenever every bin index fits.
+    wide = len(rows) * (sprites + 1) >= 2**31
+    flat = rows.astype(np.int64 if wide else np.int32) - first
+    # Codes below first_sprite (backdrop, layers) and past the list fall in each row's extra
+    # bin; one bincount over all rows, each offset by its bins.
+    flat[(flat < 0) | (flat >= sprites)] = sprites
+    flat += np.arange(len(flat), dtype=flat.dtype)[:, None] * (sprites + 1)
+    counts = np.bincount(flat.ravel(), minlength=len(flat) * (sprites + 1))
+    return counts.reshape(*planes.shape[:-2], sprites + 1)[..., :sprites]
+
+
+def sprite_visible(
+    planes: npt.NDArray[np.uint16], index: int, codes: dict[str, Any]
+) -> npt.NDArray[np.bool_]:
+    """Where list entry ``index``'s pixels reach the screen in ``planes``, as `visible_px`."""
+    return planes == int(codes["first_sprite"]) + index
+
+
+def layer_mask(
+    planes: npt.NDArray[np.uint16], layer: str, codes: dict[str, Any]
+) -> npt.NDArray[np.bool_]:
+    """Where layer ``layer`` (a name in ``codes["layers"]``, or "backdrop") drew last in
+    ``planes``."""
+    if layer == "backdrop":
+        return planes == int(codes["backdrop"])
+    layers = codes["layers"]
+    if layer not in layers:
+        raise KeyError(f"no layer {layer!r}; there are {sorted(layers)} and 'backdrop'")
+    return planes == int(layers[layer])
 
 
 def batches(
@@ -545,6 +630,13 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         required=True,
         help="write every frame's sprite list (needs the game's sprite_hw)",
     )
+    parser.add_argument(
+        "--sprite-masks",
+        choices=["yes", "no"],
+        required=True,
+        help="write each sample's owner plane: which sprite or layer drew each pixel (needs"
+        " --sprites yes)",
+    )
     parser.add_argument("--interpolation", choices=INTERPOLATIONS, default="area")
     parser.add_argument(
         "--maxpool",
@@ -587,6 +679,7 @@ def _options(args: argparse.Namespace) -> ShardOptions:
         maxpool=args.maxpool == "yes",
         grayscale=args.grayscale == "yes",
         sprites=args.sprites == "yes",
+        sprite_masks=args.sprite_masks == "yes",
     )
 
 

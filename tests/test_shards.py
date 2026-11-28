@@ -24,6 +24,9 @@ from gtharness.shards import (
     ShardOptions,
     batches,
     export_shards,
+    layer_mask,
+    sprite_visible,
+    visible_px,
 )
 from gtharness.train import Windows
 
@@ -43,6 +46,7 @@ def options(**changes) -> ShardOptions:
         "maxpool": False,
         "grayscale": False,
         "sprites": False,
+        "sprite_masks": False,
     } | changes
     return ShardOptions(**fields)
 
@@ -266,6 +270,8 @@ def test_a_worker_that_dies_fails_only_its_recording(
         ({"chunk_samples": 0}, "chunk_samples"),
         ({"interpolation": "cubic"}, "interpolation"),
         ({"sprites": "yes"}, "sprites"),
+        ({"sprite_masks": 1}, "sprite_masks"),
+        ({"sprite_masks": True}, "sprite_masks needs sprites"),
         ({"maxpool": 1}, "maxpool"),
         ({"grayscale": None}, "grayscale"),
     ],
@@ -306,6 +312,8 @@ def test_gth_export_shards(
         "--chunk-samples",
         "64",
         "--sprites",
+        "no",
+        "--sprite-masks",
         "no",
         "--maxpool",
         "no",
@@ -415,6 +423,74 @@ def test_a_shard_holds_every_frame_s_sprite_list(
     assert not (tmp_path / "none").exists()
 
 
+def test_a_shard_holds_each_sample_s_owner_plane(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path
+):
+    games = sprite_games(tmp_path)
+    paths, *_ = play(testcore_path, testcore_data, tmp_path / "rec", 1, 0, games)
+    (result,) = export_shards(
+        paths,
+        tmp_path / "masks",
+        testcore_data,
+        options(frameskip=4, sprites=True, sprite_masks=True),
+        jobs=1,
+        core_path=testcore_path,
+    )
+    assert result.error is None, result.error
+    with Shard(result.shard) as shard:
+        codes = shard.sprite_mask_codes
+        assert codes == {
+            "backdrop": 0,
+            "first_sprite": 1,
+            "layers": {"buttons": 0xFF01, "square": 0xFF00},
+        }
+        planes = np.concatenate([shard.sprite_masks(c) for c in range(shard.frame_chunks)])
+        assert planes.shape == (len(shard), 240, 320) and planes.dtype == np.uint16
+        for sample in (0, len(shard) // 2, len(shard) - 1):
+            plane = shard.sprite_mask(sample)
+            np.testing.assert_array_equal(plane, planes[sample])
+            list_ = shard.sample_sprites(sample)
+            counts = visible_px(plane, len(list_), codes)
+            # The test core draws the markers last, in list order: each shows whole unless a
+            # later one covers it.
+            for i, sprite in enumerate(list_):
+                x, y, w, h = (int(sprite[k]) for k in ("x", "y", "width", "height"))
+                box = np.zeros(plane.shape, bool)
+                box[max(y, 0) : y + h, max(x, 0) : x + w] = True
+                later = np.zeros(plane.shape, bool)
+                for other in list_[i + 1 :]:
+                    ox, oy = int(other["x"]), int(other["y"])
+                    later[
+                        max(oy, 0) : oy + int(other["height"]),
+                        max(ox, 0) : ox + int(other["width"]),
+                    ] = True
+                np.testing.assert_array_equal(sprite_visible(plane, i, codes), box & ~later)
+                assert counts[i] == (box & ~later).sum()
+            # The square is 16x16, less whatever markers cover.
+            square = layer_mask(plane, "square", codes).sum()
+            assert 0 < square <= 256
+            assert layer_mask(plane, "backdrop", codes).sum() > 0
+        # Batched: one row per plane.
+        list_ = shard.sample_sprites(0)
+        batch = visible_px(planes[:3], len(list_), codes)
+        assert batch.shape == (3, len(list_))
+        np.testing.assert_array_equal(batch[0], visible_px(planes[0], len(list_), codes))
+        with pytest.raises(KeyError, match="no layer 'tilemap0'"):
+            layer_mask(planes[0], "tilemap0", codes)
+
+    # Masks need the lists, and a shard without them says so.
+    (plain,) = export_shards(
+        paths,
+        tmp_path / "plain",
+        testcore_data,
+        options(sprites=True),
+        jobs=1,
+        core_path=testcore_path,
+    )
+    with Shard(plain.shard) as shard, pytest.raises(HarnessError, match="no sprite masks"):
+        shard.sprite_masks(0)
+
+
 def test_a_pooled_gray_shard_holds_the_env_s_pooled_gray_frames(
     testcore_path: Path, testcore_data: Path, tmp_path: Path
 ):
@@ -435,7 +511,7 @@ def test_a_pooled_gray_shard_holds_the_env_s_pooled_gray_frames(
     )
     assert gray.error is None and rgb.error is None
     with Shard(gray.shard) as shard:
-        assert shard.meta["shard_version"] == 4
+        assert shard.meta["shard_version"] == 5
         assert shard.meta["label_source"] == "replay" and shard.meta["dataset"] is None
         assert (shard.meta["maxpool"], shard.meta["grayscale"], shard.meta["channels"]) == (
             True,
@@ -503,7 +579,7 @@ def test_an_old_shard_reads_as_rgb(
             if item.filename == "meta.json":
                 meta = json.loads(data)
                 meta["shard_version"] = version
-                assert meta.pop("dataset") is None
+                assert meta.pop("dataset") is None and meta.pop("sprite_mask_codes") is None
                 assert (meta.pop("maxpool"), meta.pop("grayscale"), meta.pop("channels")) == (
                     False,
                     False,
@@ -543,6 +619,7 @@ def test_a_version_1_shard_reads_without_sprites(
                 meta["shard_version"] = 1
                 for key in (
                     "dataset",
+                    "sprite_mask_codes",
                     "sprite_hw",
                     "sprite_screen",
                     "sprite_chunk_frames",
