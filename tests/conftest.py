@@ -217,11 +217,11 @@ def replay_and_cold_load(rom, core, tmp_path: Path) -> Callable[..., ColdLoad]:
             False,
         )
         try:
-            warm.step(3000, 0)
+            warm.step(3000, 0, 0.0)
             warm.unserialize(state)
-            warm_first = warm.step(1, 0)
+            warm_first = warm.step(1, 0, 0.0)
             if settled_steps is not None:
-                warm.step(settled_steps * FRAMESKIP - 1, 0)
+                warm.step(settled_steps * FRAMESKIP - 1, 0, 0.0)
                 warm_settled_state = warm.serialize()
         finally:
             warm.close()
