@@ -12,13 +12,10 @@ x86_64-unknown-linux-gnu = "9cf1b069235039d8d20d9cc91fc6c2511090fc2d82fceca22b39
 
 [cores.fbneo]
 repo = "https://github.com/zach-youssef/FBNeo"
-commit = "9ee23cb3fa517959b5e6cb2fd488564bcf5d0fbb"
-library_version = "v1.0.0.03 261127 GIT9ee23cb"
+commit = "59f86201af09f3dba8e189e11bbfb80e59af2201"
+library_version = "v1.0.0.03 261128 GIT59f8620"
 
 [cores.fbneo.artifacts]
-aarch64-apple-darwin = "0b2b6832768fbeb0becd19fa0e1ee841d4545d94f866d0bbddb46ad800e92f9c"
-x86_64-pc-windows-msvc = "b286957a6cd9e9c4ec4af60b11c7f0af3c963952ed3a1390ce4d2f3527fa4ea1"
-x86_64-unknown-linux-gnu = "ba80e195815f2f6133a5ce93bafb33eaf7e724877f87bf94a98550f1aba4d029"
 
 [cores.fceumm]
 repo = "https://github.com/libretro/libretro-fceumm"

@@ -22,7 +22,8 @@ it (docs/games.md, "Settle frames").
 
 Their sprite-list labels (docs/recording-format.md, "Sprite labels") are checked against the
 drawn frames, frame-exactly, and `gth capture`'s scripts (docs/recording-format.md, "Scripted
-captures") export with them.
+captures") export with them. Both games' owner planes (docs/recording-format.md, "Sprite
+masks") are checked against the frames' colours, the palette and the sprites' boxes.
 
 Skips without the ROM or the pinned core, as on CI (docs/testing.md); an FBNeo build without
 the fork's commits isn't the pinned one, so it skips too."""
@@ -246,3 +247,191 @@ def test_captures_export_with_sprite_labels(game_id, rom, core, tmp_path):
     # A coin alone (no game started) still diverges from attract; only play tells two seeds apart.
     seeds = differing(sprites[1], sprites[2])
     assert seeds > after / 2, f"the seeds' inputs reach a game in play: {seeds} of {after} frames"
+
+
+# The owner plane's check: frames of random play from the reset, of which it recolours ten.
+MASK_FRAMES = 2400
+MASK_CHECKED = 10
+
+
+def _calc_col(palette: bytes) -> np.ndarray:
+    """``int64[4096]``: the board's 4,096 palette entries as `_rgb555` of what FBNeo draws
+    (psikyo_palette.cpp's CalcCol of the ``Palette`` area's host-order xRGB555 words, each
+    channel's 5 bits widened to 8 by repeating the top ones)."""
+    c = np.frombuffer(palette, "<u2")[:0x1000].astype(np.int64)
+    r, g, b = (c & 0x7C00) >> 7, (c & 0x03E0) >> 2, (c & 0x001F) << 3
+    return _rgb555(np.stack([r | r >> 5, g | g >> 5, b | b >> 5], -1))
+
+
+def _rgb555(pixels: np.ndarray) -> np.ndarray:
+    """Each ``[..., 3]`` 8-bit pixel's top 5 bits per channel, packed: the same for a CalcCol
+    colour and for that colour after the core's 16-bit output (RGB565 or 0RGB1555) and the
+    frame pipeline's widening back to 8 bits, so it compares them exactly."""
+    q = pixels.astype(np.int64) >> 3
+    return q[..., 0] << 10 | q[..., 1] << 5 | q[..., 2]
+
+
+@pytest.mark.parametrize("game_id", GAMES)
+def test_owner_planes_recolour_the_frames(game_id, rom, core, tmp_path):
+    """The owner plane (docs/recording-format.md, "Sprite masks") says who drew each pixel
+    last: wherever it names sprite i, the frame's colour is one of the 16 palette entries of
+    sprite i's palette (palette * 16 + the tile's pixel, CalcCol of the ``Palette`` area as
+    the frame drew it), and wherever it names a tilemap layer, one of that layer's 1,024
+    entries (0x800 and 0xC00 on). Ten frames are checked, five of them with the most pixels
+    where a layer drew over a listed sprite's box (tilemap over sprite). Another sprite's
+    palette, the control, matches far less, so the check tells palettes apart; that every
+    sprite-coded pixel of every sample lies in its list entry's box tells apart neighbouring
+    entries, which often share a palette. The shard's
+    planes are the live core's (`RetroEnv.area`), read with its palettes after the reset and
+    each step; frames drawn during a palette change are skipped, as their colours predate
+    the change."""
+    content = rom(game_id)
+    path = core(game_id)
+    data = path.parent.parent
+    env = RetroEnv.from_game(
+        game_id,
+        data,
+        frameskip=1,
+        obs_size=OBS,
+        action_format="flat",
+        reward=lambda previous, current: 0.0,
+        sticky_prob=0.0,
+        max_episode_frames=None,
+        noop_max=0,
+        later_episodes="reload",
+        maxpool=False,
+        grayscale=False,
+        rom_dir=content.parent,
+        core_path=path,
+        record=Record(
+            directory=tmp_path / "rec",
+            recorder="scripted",
+            player="random",
+            license="CC0-1.0",
+            checks_every=60,
+        ),
+    )
+    rng = np.random.default_rng(7)
+    palettes, planes = [], []
+
+    def read_areas() -> None:
+        palette, plane = env.area("Palette"), env.area("Psikyo owner plane")
+        assert palette is not None and plane is not None
+        palettes.append(palette)
+        planes.append(plane)
+
+    try:
+        env.reset()
+        read_areas()  # the reset's observation is the first sample's
+        for _ in range(MASK_FRAMES):
+            env.step(int(rng.integers(0, env.config.n_actions)))
+            read_areas()
+    finally:
+        env.close()
+    options = ShardOptions(
+        obs_size=OBS,
+        crop=None,
+        orientation=0,
+        frameskip="recorded",
+        filter="all",
+        chunk_samples=256,
+        interpolation="area",
+        maxpool=False,
+        grayscale=False,
+        sprites=True,
+        sprite_masks=True,
+    )
+    (result,) = export_shards(
+        env.recordings, tmp_path / "shards", data, options, jobs=1, rom_dir=content.parent,
+        core_path=path,
+    )  # fmt: skip
+    assert result.error is None, result.error
+    with Shard(result.shard) as shard:
+        codes = shard.sprite_mask_codes
+        first, layers = int(codes["first_sprite"]), codes["layers"]
+        masks = np.concatenate([shard.sprite_masks(c) for c in range(shard.frame_chunks)])
+        frames = np.concatenate([shard.frames(c) for c in range(shard.frame_chunks)])
+        assert masks.shape == (len(shard), OBS[0], OBS[1])
+        # Sample 0 shows the reset's frame and sample i the one after step i - 1: each
+        # sample's plane is the live run's at that point (the last observation is no sample).
+        assert len(shard) == len(planes) - 1
+        for i in range(len(shard)):
+            assert masks[i].tobytes() == planes[i], f"sample {i}'s plane"
+
+        # Every pixel coded as sprite k lies in list entry k's decoded box. Neighbouring
+        # entries often share a palette (a bullet stream, one enemy's parts) but not a place,
+        # so this catches an index off by one or a list from the other buffer half, which the
+        # palette check below would let through.
+        in_box = 0
+        for i in range(len(shard)):
+            sprites = shard.sample_sprites(i)
+            ys, xs = np.nonzero((masks[i] >= first) & (masks[i] < first + len(sprites)))
+            k = masks[i][ys, xs].astype(np.int64) - first
+            x, y = sprites["x"].astype(np.int64)[k], sprites["y"].astype(np.int64)[k]
+            w, h = sprites["width"].astype(np.int64)[k], sprites["height"].astype(np.int64)[k]
+            outside = (xs < x) | (xs >= x + w) | (ys < y) | (ys >= y + h)
+            assert not outside.any(), (
+                f"sample {i}: {int(outside.sum())} sprite pixels outside their sprite's box, "
+                f"first at {(int(xs[outside][0]), int(ys[outside][0]))} for entry "
+                f"{int(k[outside][0])}"
+            )
+            in_box += len(k)
+        assert in_box > 1_000_000, in_box  # 34,034,790 / 62,827,962 at the pin
+
+        # Tilemap over sprite: where layer n drew last over the box of a listed sprite the
+        # driver draws before it (priority <= n + 1, psikyo_tile.cpp's PsikyoTileRender).
+        over = np.zeros(len(shard), np.int64)
+        for i in range(len(shard)):
+            lowest = np.full(OBS, 4, np.int64)  # the lowest priority of a box over each pixel
+            for sprite in shard.sample_sprites(i):
+                if sprite["flags"] & SPRITE_VISIBLE:
+                    x, y = max(int(sprite["x"]), 0), max(int(sprite["y"]), 0)
+                    box = lowest[y : max(int(sprite["y"]) + int(sprite["height"]), 0),
+                                 x : max(int(sprite["x"]) + int(sprite["width"]), 0)]  # fmt: skip
+                    np.minimum(box, int(sprite["priority"]), out=box)
+            for n in range(2):
+                over[i] += int(((masks[i] == layers[f"tilemap{n}"]) & (lowest <= n + 1)).sum())
+        # A frame drawn while the game rewrote its palette (a fade) used the colours from
+        # before the step's writes, so only frames whose step left the palette unchanged are
+        # checked: the colours read after the step are the frame's own.
+        steady = np.array([i > 0 and palettes[i] == palettes[i - 1] for i in range(len(shard))])
+        over[~steady] = -1
+        busiest = np.argsort(-over, kind="stable")[: MASK_CHECKED // 2]
+        rest = np.setdiff1d(np.nonzero(steady)[0], busiest)
+        rest = rest[np.linspace(0, len(rest) - 1, 4 * MASK_CHECKED).astype(int)]
+        checked = np.concatenate([busiest, rng.choice(rest, MASK_CHECKED // 2, replace=False)])
+        assert over[busiest].min() > 0, "no frame draws a layer over a sprite"
+
+        counts = {"sprite": [0, 0], "control": [0, 0], "layer": [0, 0], "backdrop": [0, 0]}
+        for i in checked:
+            colours = _calc_col(palettes[i])
+            plane, frame = masks[i], frames[i]
+            sprites = shard.sample_sprites(i)
+            drawn = (plane >= first) & (plane < first + len(sprites))
+            index = plane[drawn].astype(np.int64) - first
+            block = sprites["palette"].astype(np.int64)[index][:, None] * 16 + np.arange(16)
+            other = (block + 16) % 0x200  # the next palette, for the control
+            pixels = _rgb555(frame[drawn])
+            for name, entries in (("sprite", block), ("control", other)):
+                ok = (colours[entries] == pixels[:, None]).any(-1)
+                counts[name][0] += int(ok.sum())
+                counts[name][1] += len(ok)
+            for n, base in enumerate((0x800, 0xC00)):
+                at = plane == layers[f"tilemap{n}"]
+                ok = np.isin(_rgb555(frame[at]), colours[base : base + 0x400])
+                counts["layer"][0] += int(ok.sum())
+                counts["layer"][1] += len(ok)
+            # The backdrop is the clear colour, entry 0x800 or 0x80F.
+            backdrop = _rgb555(frame[plane == int(codes["backdrop"])])
+            counts["backdrop"][0] += int(np.isin(backdrop, colours[[0x800, 0x80F]]).sum())
+            counts["backdrop"][1] += len(backdrop)
+    # Measured at the pin, Gunbird / Strikers 1945: 48,597 / 133,938 sprite pixels, all
+    # matching, 15% / 45% for the control (neighbouring palettes share colours); 527,156 /
+    # 443,822 layer and 141,047 / 139,040 backdrop pixels, all matching; 42,906-43,744 /
+    # 8,692-8,798 layer pixels over sprite boxes in the five busiest frames; 2,078 / 1,679 of
+    # 2,400 frames with a steady palette.
+    sprite, control, layer, backdrop = (ok / max(total, 1) for ok, total in counts.values())
+    assert counts["sprite"][1] > 10_000 and counts["layer"][1] > 10_000, counts
+    assert sprite == 1.0, counts
+    assert layer == 1.0 and backdrop == 1.0, counts
+    assert control < {"gunbird": 0.3, "s1945": 0.6}[game_id], counts

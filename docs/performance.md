@@ -185,6 +185,32 @@ So max-pooling adds about 25 µs (2-4%) to a 256x256 step, the same at every fra
 the other columns agree with the full run above within 1%. The other targets' figures wait
 for the next full run.
 
+### Sprite masks cost, Apple M4 Mac, 2026-11-28
+
+The Psikyo owner plane (docs/recording-format.md, "Sprite masks") costs twice: the core
+writes it on every drawn frame, masks or not (our FBNeo fork's `59f8620`, docs/cores.md,
+"Forks"), and an export with `--sprite-masks yes` reads, compresses and stores it per sample.
+Measured on Gunbird with a release build of the harness and two local FBNeo builds, the
+plane's commit and the one before it (`9ee23cb`, then pinned), alternating, two runs each,
+with other work on the machine (load average about 3). Single process, 256x256
+observations, the median of both runs:
+
+| Build | Frameskip | Frames/s | Env step | Emulate | Render | Savestate bytes | Load µs |
+|---|---|---|---|---|---|---|---|
+| `9ee23cb` | 1 | 1250 | 800 | 462 | 337 | 298894 | 457 |
+| `59f8620` | 1 | 1221 | 820 | 481 | 339 | 298894 | 474 |
+| `9ee23cb` | 4 | 1875 | 2134 | 1812 | 333 | 298894 | |
+| `59f8620` | 4 | 1806 | 2215 | 1894 | 337 | 298894 | |
+
+So the plane adds about 20 µs (4%) to each emulated frame, the same at every frameskip, and
+nothing to the savestate (it isn't saved). The runs agreed within 1%. The load includes the
+settle frame, hence the same +20 µs.
+
+The export side, on two 7,200-frame `gth capture` random-play recordings of Gunbird exported
+at the native 320x224 with `--sprites yes` (14,398 samples, one job): 9.6 s and 247 MB with
+`--sprite-masks no`, 11.8 s and 293 MB with `yes`, so about 150 µs and 3.2 KB per sample for
+the masks (a raw plane is 140 KB).
+
 ### TheaterPC
 
 Pending: TheaterPC wasn't reachable when this was written. Run the benchmark there as

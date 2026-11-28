@@ -88,9 +88,11 @@ struct gth_area_interface {
 ```
 
 The host copies the struct. `get_area` returns the one area with that name, `false` for none
-or several; in FBNeo the areas are what `BurnAcb` sees when a savestate is taken (a scan with
-neither `ACB_READ` nor `ACB_WRITE`, like `CheevosInit`'s, which copies nothing), named by
-`ScanVar`/`BurnArea::szName`. The command changes nothing else, and a frontend that doesn't
+or several; in FBNeo the areas are what `BurnAcb` sees in a scan with neither `ACB_READ` nor
+`ACB_WRITE` (like `CheevosInit`'s, which copies nothing), named by `ScanVar`/`BurnArea::szName`:
+the ones a savestate holds, plus our fork's `Psikyo owner plane`, which the Psikyo driver
+offers only to such a scan. No savestate holds that one, since the renderer rebuilds it every
+drawn frame (docs/cores.md, "Forks"). The command changes nothing else, and a frontend that doesn't
 know it answers `false`, so the fork stays a drop-in core.
 
 `Core::area(name)` and `Core::areas([names])` give the bytes, borrowed from the `Core` like

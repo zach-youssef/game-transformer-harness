@@ -383,13 +383,24 @@ observation pools with the frame before it.
 `spritemask_00000.zst`, ... hold the planes of frame chunk c's samples (the same samples,
 `chunk_samples` per member, the last the rest): one zstd frame (level 3) of
 `uint16[n, height, width]`, little-endian, row-major. Planes are mostly long runs of one code,
-so they compress well.
+so they compress well (about 3 KB a Gunbird sample; the costs are in docs/performance.md,
+"Sprite masks cost").
 
 `gtharness.shards` reads them: `Shard.sprite_masks(chunk)` and `Shard.sprite_mask(sample)`
 decode, `Shard.sprite_mask_codes` gives the codes, and `visible_px(planes, len(list), codes)`
 (`int64[..., sprites]`, pixels of each listed sprite that reach the screen), `sprite_visible`
 and `layer_mask` turn planes into masks. Like the lists, masks are labels, never a policy's
-input.
+input. On two 7,200-frame random-play captures of Gunbird, 8.7% of the listed sprites with
+the visible flag show no pixel (`visible_px` 0), and no sprite without it shows one. A one-off
+measurement on the frames labelled by hand for the research repo's sprite-grouping
+experiment (experiments/2026-11-27-sprite-grouping; each sprite's first label against
+`visible_px` of the same list entry, its capture replayed and exported with masks; 2,516
+sprites): 6.6% of Gunbird's and 30.3% of Strikers 1945's sprites show no pixel, while the
+labels mark 44% and 39% as showing nothing. Of the marked sprites 45% have no pixel and 48%
+more than 16, such as large boss and title-screen sprites and opaque black panels. A mark
+there means nothing the eye takes for an object, not no pixel, so the two aren't
+interchangeable. `tests/test_psikyo.py` checks both games' planes
+against the frames' colours and the sprites' boxes.
 
 ### Labels and samples
 
