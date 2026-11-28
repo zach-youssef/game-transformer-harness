@@ -1,0 +1,20 @@
+[package]
+name = "gth-datasets"
+description = "Readers of offline datasets' own formats: TFRecord, tf.train.Example, RL Unplugged Atari"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = "1.1.11"
+png = "0.18.1"
+thiserror = "2.0.21"
+
+[dev-dependencies]
+flate2 = "1.1.11"

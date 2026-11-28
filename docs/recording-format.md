@@ -536,3 +536,45 @@ gth import-dqn-replay <downloads>/Pong/1/replay_logs --checkpoint 50 --game atar
 The import prints the shards, `samples`, `padding`, `terminals` and `reward_sum`, and under
 `verify` each check, the windows' reward sum beside the source's and the terminated shards
 beside the source's terminal transitions.
+
+#### RL Unplugged
+
+RL Unplugged (Gulcehre et al. 2020, "RL Unplugged: A Suite of Benchmarks for Offline
+Reinforcement Learning") republishes DQN-Replay as TFRecord files, readable with a Google
+account (the DQN-Replay bucket itself refuses even signed-in reads). Its
+`gs://rl_unplugged/atari_episodes_ordered/<Game>/run_<N>-<NNNNN>-of-00050` files (`<Game>`
+is Dopamine's name, runs 1-5, about 350-370 MB each) hold whole episodes in the order the
+agent played them. File `NNNNN` is DQN-Replay checkpoint `NNNNN`, about one million steps
+(checked on Pong run 1: files 0, 1 and 49 hold checkpoints 0, 1 and 49).
+
+Format, as read from Pong run 1 (2026-11-28):
+
+- A file is one gzip stream (TensorFlow's `GZIP` TFRecord option) of TFRecord records: a
+  `u64` length, its masked CRC-32C, the data and its masked CRC-32C.
+- One record is one `tf.train.Example` holding one episode. Per step, one value each:
+  `observations` (bytes: one PNG, 84x84 8-bit gray, a single frame, not a stack),
+  `actions` (int64: an index into the game's minimal action set, Pong's 0-5),
+  `clipped_rewards` and `unclipped_rewards` (float: the reward clipped to [-1, 1], and the
+  game's own), `discounts` (float: 0 on the last step of an episode that ended, else 1). Per
+  episode: `checkpoint_idx` and `episode_idx` (int64: its checkpoint and its index in the
+  file, from 0), `episode_return` and `clipped_episode_return` (float).
+- A step is DQN-Replay's transition: the observation, the action the agent took after it,
+  the reward that action earned and whether the episode ended there. There is no final
+  observation after the last step.
+- Episodes are cut where DQN-Replay's checkpoints are: the first episode of a checkpoint
+  after 0 starts mid-game (Pong checkpoints 1 and 49: no reset frame, a partial return).
+  The run's very first episode (checkpoint 0, episode 0) still starts with Dopamine's 3 zero
+  padding transitions, which the other episodes don't have.
+
+`gth_datasets::read_rlu_slice` reads a contiguous slice of a file's steps (counted over its
+records in order). It inflates the stream up to the slice's end (gzip can't seek), checks
+both CRCs and the features of every record it reads, and decodes only the slice's frames:
+
+| | Rust: hand-written TFRecord and `Example` parser, `png` crate | Python `tensorflow` (or `tensorflow-datasets`) | Python: `tfrecord` package plus Pillow |
+|---|---|---|---|
+| Dependencies | `png` (image-rs, with `fdeflate`); `flate2` is already one | Hundreds of MB, and tied to Python and NumPy versions | Two packages, and `protobuf` |
+| Per-frame work | PNG decoding in Rust, GIL released | In TensorFlow | Pillow, called once per frame from Python |
+| Code | About 300 lines: the framing, CRC-32C and the three `Example` messages, tested on synthetic files and checked on a real one | None | A little glue |
+
+Rust: the frames are per-frame work, the formats are small and stable, and it adds one
+well-used crate.
