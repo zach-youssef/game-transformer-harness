@@ -6,9 +6,9 @@ commit = "ef6d7ffe2159cd2e3a7d28891961ec17a12730d4"
 library_version = "0.12.1 ef6d7ff"
 
 [cores.ale.artifacts]
-aarch64-apple-darwin = "d3637ee3a4ac008b9fe9aa922f01fc6a9828f937638bc69ccfb4d773416dc97f"
-x86_64-pc-windows-msvc = "93538bf7907f99ed64525f5dc6decdc0357196ec7874f53c6cd8a09d760257c1"
-x86_64-unknown-linux-gnu = "9cf1b069235039d8d20d9cc91fc6c2511090fc2d82fceca22b394b06a17aa3c1"
+aarch64-apple-darwin = "1f78fd0cec62b17e159cdb388a903fc57096954b60547fc1c0e1ff6ef79f6a60"
+x86_64-pc-windows-msvc = "fa27a91603ae1f091eb130cd05333b91131851b388319846bb4dd73132e96a91"
+x86_64-unknown-linux-gnu = "381963ec547a1f104c0720ee068566e8068c15895ebf2d3d8d1e2feda708b385"
 
 [cores.fbneo]
 repo = "https://github.com/zach-youssef/FBNeo"
@@ -16,6 +16,9 @@ commit = "59f86201af09f3dba8e189e11bbfb80e59af2201"
 library_version = "v1.0.0.03 261128 GIT59f8620"
 
 [cores.fbneo.artifacts]
+aarch64-apple-darwin = "96c12480f645d44f2ab712d514490eb16b8729a7634b3da0445d3772119cdf73"
+x86_64-pc-windows-msvc = "75460b4b63e481d5da7ed1eb9628555fd21c827e487667f9443c418fe074c921"
+x86_64-unknown-linux-gnu = "ba1e8eaaa93e42e1ef07dcff259805cfafb795b0e0a83dfbd39c6312ddc9adba"
 
 [cores.fceumm]
 repo = "https://github.com/libretro/libretro-fceumm"
@@ -24,7 +27,7 @@ library_version = "(SVN) e0f3086"
 
 [cores.fceumm.artifacts]
 aarch64-apple-darwin = "ba23d4c3ca9e4127f88de83012e80728dad712463961c54f6f538c3dcdb7cab5"
-x86_64-pc-windows-msvc = "8ba4dbf67872c160cf691eec67d6cf1511453efe1aa0af08787d8abd5457eb33"
+x86_64-pc-windows-msvc = "e9971c1c249fddda5069e3308be8486185b21e5faad857c6a87a636c6e769d79"
 x86_64-unknown-linux-gnu = "76987d364b3cae02b1b32afdb3a1698905e4835ad88635a15c0e2c97dd49e057"
 
 [cores.genesis_plus_gx]
@@ -34,7 +37,7 @@ library_version = "v1.7.4 b9c2316"
 
 [cores.genesis_plus_gx.artifacts]
 aarch64-apple-darwin = "06388d4f36371c1891bae46fb31e5da3b5f0a8c4cf7329408a6d6e5304b64f37"
-x86_64-pc-windows-msvc = "dc8a75bd02592426bdc9bb8c1cfb3d766aa131a30fb0cf3a334184b364b6e76f"
+x86_64-pc-windows-msvc = "f8e6b9b6b269854a73213f97dc9a33a97198adf3300a2f38e146f2e5debcd40f"
 x86_64-unknown-linux-gnu = "61a2d10f0106ebbc4bda0ed083ccfcc8c13b92155e6238060ef6a921f817e017"
 
 [cores.mednafen_pce_fast]
@@ -44,5 +47,5 @@ library_version = "v1.31.0.0 2de1ce1"
 
 [cores.mednafen_pce_fast.artifacts]
 aarch64-apple-darwin = "5a704965a6340fe6658f1ffe99e2df937dd5f8a363aa18113f061260ab6829d3"
-x86_64-pc-windows-msvc = "934d682e6715c11c6ec7af55b05e1ee8ed8c349884117cd095e3eea22c4dbda2"
+x86_64-pc-windows-msvc = "43d9860fba06e2eaffac9e5ce5304b189b6fdb9b16d66549f0a2ea9f04b4ba0e"
 x86_64-unknown-linux-gnu = "a73ea44a4595ce6d25750768a7fe7e31a10ce58420583a27cb5aac83991e8b23"
