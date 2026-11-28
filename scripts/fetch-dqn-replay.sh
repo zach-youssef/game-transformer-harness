@@ -8,7 +8,7 @@
 # <Game> is Dopamine's name (Pong, MsPacman), <run> 1-5. The files land in
 # <dest>/<Game>/<run>/replay_logs. Needs gsutil and `gcloud auth login` (the bucket refuses
 # anonymous reads). Exit status: 0 when copied, 1 when the total is over the budget (nothing
-# is copied), 2 on a usage error.
+# is copied), 2 on a usage error or when gsutil can't size the files.
 set -euo pipefail
 
 if [ $# -ne 5 ]; then
@@ -26,7 +26,10 @@ for name in '$store$_observation' '$store$_action' '$store$_reward' '$store$_ter
   files+=("$src/${name}_ckpt.$checkpoint.gz")
 done
 
-sizes=$(gsutil du -c "${files[@]}")
+if ! sizes=$(gsutil du -c "${files[@]}"); then
+  echo "$0: gsutil du failed (a missing file, or not signed in?)" >&2
+  exit 2
+fi
 echo "$sizes"
 total=$(awk '$2 == "total" { print $1 }' <<<"$sizes")
 if ! [[ $total =~ ^[0-9]+$ ]]; then
@@ -39,5 +42,6 @@ if (( total > budget )); then
 fi
 out="$dest/$game/$run/replay_logs"
 mkdir -p "$out"
-gsutil -m cp "${files[@]}" "$out/"
+# One process, threads only: gsutil 5.38 under Python 3.14 hangs in its process pool.
+gsutil -o GSUtil:parallel_process_count=1 -m cp "${files[@]}" "$out/"
 echo "$total bytes in $out"

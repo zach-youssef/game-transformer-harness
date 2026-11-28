@@ -524,9 +524,10 @@ The bucket needs a Google account (anonymous reads are refused): install the Goo
 and run `gcloud auth login` first. `scripts/fetch-dqn-replay.sh <Game> <run> <checkpoint>
 <dest> <budget_bytes>` prints the five files' sizes (the observations are nearly all of it, and
 decompress to 7 GB) and copies them to `<dest>/<Game>/<run>/replay_logs` only when the total is
-within the budget; otherwise it copies nothing and exits 1 (get approval for a bigger budget
-first; C21's was 1 GB). To fetch, import and check a 5,000-transition slice of Pong's run 1,
-checkpoint 50:
+within the budget. It exits 0 when copied, 1 when the total is over the budget (nothing is
+copied: get approval for a bigger budget first; C21's was 1 GB), and 2 on a usage error or
+when `gsutil du` fails (not signed in, a missing file). To fetch, import and check a
+5,000-transition slice of Pong's run 1, checkpoint 50:
 
 ```sh
 scripts/fetch-dqn-replay.sh Pong 1 50 <downloads> 1000000000

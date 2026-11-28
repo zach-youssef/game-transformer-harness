@@ -338,7 +338,17 @@ def test_the_fetch_script_copies_only_within_the_budget(tmp_path: Path, budget: 
         ]  # fmt: skip
         copied = " ".join(f"{src}/{name}_ckpt.50.gz" for name in names)
         out = tmp_path / "data" / "Pong" / "1" / "replay_logs"
-        assert log.read_text() == f"-m cp {copied} {out}/\n"
+        options = "-o GSUtil:parallel_process_count=1 -m"
+        assert log.read_text() == f"{options} cp {copied} {out}/\n"
     else:
         assert "over the budget of 4999: not copying" in run.stderr
         assert not log.exists() and not (tmp_path / "data").exists()
+    # A gsutil that can't size the files (not signed in, a missing file) isn't "over budget".
+    gsutil.write_text("#!/usr/bin/env bash\necho 'No URLs matched' >&2; exit 1\n")
+    failed = subprocess.run(
+        ["bash", str(script), "Pong", "1", "50", str(tmp_path / "data"), str(budget)],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert failed.returncode == 2 and "gsutil du failed" in failed.stderr
