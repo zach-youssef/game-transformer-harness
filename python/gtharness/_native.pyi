@@ -51,6 +51,9 @@ def decode_frames(
     channels: int,
     path: str | os.PathLike[str],
 ) -> npt.NDArray[np.uint8]: ...
+def read_rlu_slice(
+    path: str | os.PathLike[str], start: int, count: int
+) -> list[dict[str, Any]]: ...
 def decode_sprites(data: bytes, records: int, path: str | os.PathLike[str]) -> bytes: ...
 
 class Core:

@@ -5,6 +5,7 @@
 mod config;
 mod core;
 mod cores;
+mod datasets;
 mod errors;
 mod frame;
 mod ramsearch;
@@ -32,6 +33,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     config::register(module)?;
     core::register(module)?;
     cores::register(module)?;
+    datasets::register(module)?;
     errors::register(module)?;
     frame::register(module)?;
     ramsearch::register(module)?;

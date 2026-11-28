@@ -704,6 +704,7 @@ dependencies = [
  "gth-build-info",
  "gth-config",
  "gth-core",
+ "gth-datasets",
  "gth-frame",
  "gth-record",
  "numpy",

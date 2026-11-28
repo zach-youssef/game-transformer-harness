@@ -320,3 +320,117 @@ def _zstd_raw_frame(data: bytes) -> bytes:
         last = int(i == len(blocks) - 1)
         frame += (len(block) << 3 | last).to_bytes(3, "little") + block
     return frame
+
+
+@pytest.fixture
+def rlu_file() -> Callable[..., Path]:
+    """Writes a synthetic RL Unplugged Atari file (docs/recording-format.md, "RL Unplugged"):
+    ``rlu_file(path, episodes, gzipped=True)``, each episode a dict of the per-step
+    ``frames`` (``uint8[steps, height, width]``, written as 8-bit gray PNGs), ``actions``,
+    ``clipped_rewards``, ``unclipped_rewards`` and ``discounts``, and the per-episode
+    ``checkpoint_idx`` and ``episode_idx``, as one gzipped TFRecord of ``tf.train.Example``
+    records."""
+    return _write_rlu_file
+
+
+def _write_rlu_file(path: Path, episodes: list[dict], gzipped: bool = True) -> Path:
+    import gzip
+
+    records = b"".join(_tfrecord(_rlu_example(episode)) for episode in episodes)
+    path.write_bytes(gzip.compress(records) if gzipped else records)
+    return path
+
+
+def _rlu_example(episode: dict) -> bytes:
+    features = [
+        ("observations", 1, [_png_gray(frame) for frame in episode["frames"]]),
+        ("actions", 3, [int(a) for a in episode["actions"]]),
+        ("clipped_rewards", 2, [float(r) for r in episode["clipped_rewards"]]),
+        ("unclipped_rewards", 2, [float(r) for r in episode["unclipped_rewards"]]),
+        ("discounts", 2, [float(d) for d in episode["discounts"]]),
+        ("checkpoint_idx", 3, [int(episode["checkpoint_idx"])]),
+        ("episode_idx", 3, [int(episode["episode_idx"])]),
+        ("episode_return", 2, [float(np.sum(episode["unclipped_rewards"]))]),
+    ]
+    entries = b""
+    for name, kind, values in features:
+        if kind == 1:
+            body = b"".join(_pb_bytes(1, value) for value in values)
+        elif kind == 2:
+            body = _pb_bytes(1, struct.pack(f"<{len(values)}f", *values))
+        else:
+            body = _pb_bytes(1, b"".join(_varint(v & (2**64 - 1)) for v in values))
+        entry = _pb_bytes(1, name.encode()) + _pb_bytes(2, _pb_bytes(kind, body))
+        entries += _pb_bytes(1, entry)
+    return _pb_bytes(1, entries)
+
+
+def _varint(value: int) -> bytes:
+    out = bytearray()
+    while value >= 0x80:
+        out.append(value & 0x7F | 0x80)
+        value >>= 7
+    out.append(value)
+    return bytes(out)
+
+
+def _pb_bytes(number: int, data: bytes) -> bytes:
+    return _varint(number << 3 | 2) + _varint(len(data)) + data
+
+
+def _png_gray(frame: np.ndarray) -> bytes:
+    """An 8-bit gray PNG, rows alternating filters 0 (none) and 1 (sub)."""
+    import zlib
+
+    height, width = frame.shape
+    rows = b""
+    for y, row in enumerate(frame.astype(np.int16)):
+        if y % 2:
+            rows += (
+                b"\x01" + ((row - np.concatenate([[0], row[:-1]])) % 256).astype(np.uint8).tobytes()
+            )
+        else:
+            rows += b"\x00" + row.astype(np.uint8).tobytes()
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _crc32c_table() -> list[int]:
+    table = []
+    for i in range(256):
+        crc = i
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0x82F63B78 if crc & 1 else crc >> 1
+        table.append(crc)
+    return table
+
+
+_CRC32C = _crc32c_table()
+
+
+def _masked_crc32c(data: bytes) -> int:
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc = _CRC32C[(crc ^ byte) & 0xFF] ^ (crc >> 8)
+    crc ^= 0xFFFFFFFF
+    return (((crc >> 15) | (crc << 17)) + 0xA282EAD8) & 0xFFFFFFFF
+
+
+def _tfrecord(data: bytes) -> bytes:
+    length = struct.pack("<Q", len(data))
+    return (
+        length
+        + struct.pack("<I", _masked_crc32c(length))
+        + data
+        + struct.pack("<I", _masked_crc32c(data))
+    )

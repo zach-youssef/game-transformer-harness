@@ -36,6 +36,7 @@ create_exception!(
 pub enum Error {
     Config(gth_config::Error),
     Core(gth_core::Error),
+    Datasets(gth_datasets::Error),
     Frame(gth_frame::Error),
     Record(gth_record::Error),
     Python(PyErr),
@@ -52,6 +53,12 @@ impl From<gth_core::Error> for Error {
 impl From<gth_config::Error> for Error {
     fn from(error: gth_config::Error) -> Self {
         Self::Config(error)
+    }
+}
+
+impl From<gth_datasets::Error> for Error {
+    fn from(error: gth_datasets::Error) -> Self {
+        Self::Datasets(error)
     }
 }
 
@@ -81,6 +88,15 @@ impl From<Error> for PyErr {
             // A bad crop or output size from the caller, or a frame the core shouldn't send.
             Error::Frame(error) => HarnessError::new_err(error.to_string()),
             Error::Core(error) => core_error(error),
+            Error::Datasets(error) => {
+                let message = error.to_string();
+                // No wildcard arm: a new gth_datasets::Error variant must pick its exception.
+                match error {
+                    gth_datasets::Error::Io { .. } => HarnessError::new_err(message),
+                    // A dataset file the caller names that isn't in its format.
+                    gth_datasets::Error::Format { .. } => ConfigError::new_err(message),
+                }
+            }
             Error::Record(error) => {
                 let message = error.to_string();
                 // No wildcard arm: a new gth_record::Error variant must pick its exception here.

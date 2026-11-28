@@ -20,6 +20,7 @@ doctest = false
 gth-build-info = { path = "../gth-build-info" }
 gth-config = { path = "../gth-config" }
 gth-core = { path = "../gth-core" }
+gth-datasets = { path = "../gth-datasets" }
 gth-frame = { path = "../gth-frame" }
 gth-record = { path = "../gth-record" }
 numpy = "0.30.0"

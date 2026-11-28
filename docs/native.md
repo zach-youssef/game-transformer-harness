@@ -13,7 +13,8 @@ Read this before adding or changing anything it exports.
 - Python code imports the exceptions from `gtharness.errors` and `Replayer` from
   `gtharness.record`, the modules that re-export them, never from `_native`. Classes and
   functions with no re-export (`Core`, `GameConfig`, `RamSearch`, `rom_dir`,
-  `user_config_path`, `export_shard`, `write_dataset_shard`, `decode_frames`, `decode_sprites`)
+  `user_config_path`, `export_shard`, `write_dataset_shard`, `decode_frames`, `decode_sprites`,
+  `read_rlu_slice`)
   are used from `_native` directly, by the package's own modules (`env.py`, `cli.py`,
   `ramsearch.py`, `shards.py`) and tests.
 - Test hooks, which let pytest drive a convention before a real binding uses it, have
@@ -31,8 +32,8 @@ Read this before adding or changing anything it exports.
 ## Errors
 
 - Each crate has one `thiserror` error enum (`gth_core::Error`, `gth_config::Error`,
-  `gth_record::Error`), with messages that name the cause. Panics are for bugs only; PyO3
-  turns a panic into `pyo3_runtime.PanicException`.
+  `gth_record::Error`, `gth_datasets::Error`), with messages that name the cause. Panics are
+  for bugs only; PyO3 turns a panic into `pyo3_runtime.PanicException`.
 - A `#[pyfunction]` that can fail returns `errors::Result<T>` (`gth-py/src/errors.rs`). `?`
   converts both crate errors and `PyErr` into it, and PyO3 raises it as the mapped exception.
 - The Python exceptions are defined in Rust with `create_exception!` and re-exported by
@@ -51,6 +52,8 @@ Read this before adding or changing anything it exports.
   | `gth_record::Error::Mismatch` (another core build or content) | `ConfigError` |
   | `gth_record::Error::Io`, `Format`, `Failed` | `HarnessError` |
   | `gth_record::Error::Core`, `Config` | as the wrapped error |
+  | `gth_datasets::Error::Format` (a dataset file not in its format) | `ConfigError` |
+  | `gth_datasets::Error::Io` | `HarnessError` |
 
 - Their `__module__` is `gtharness.errors`, so they pickle across the process boundary of
   parallel environments.
@@ -151,6 +154,17 @@ decodes one frame chunk and `_native.decode_sprites(data, records, path)` one sp
 as `bytes` that `gtharness.shards` views with `SPRITE_DTYPE` (GIL released). `gtharness.shards`
 calls them: one spawned process per recording for
 the export, and `Shard`/`batches` for reading (docs/recording-format.md, "Training shards").
+
+## Datasets
+
+`_native.read_rlu_slice(path, start, count)` (`gth-py/src/datasets.rs`) reads the steps
+`start..start + count` of an RL Unplugged Atari file with `gth_datasets::read_rlu_slice`, GIL
+released, and returns one dict per episode the slice touches: the record's `record`,
+`checkpoint_idx`, `episode_idx`, `length` (the whole episode's steps), `first` (the file step
+of its step 0) and `offset` (its first step in the slice), and per step in the slice
+`actions` (int64), `clipped_rewards`, `unclipped_rewards` and `discounts` (float32) and
+`frames` (`uint8[steps, height, width, 1]`, moved into the array like `decode_frames`'s).
+`gtharness.importers.rl_unplugged` is its user (docs/recording-format.md, "RL Unplugged").
 
 ## GameConfig
 
