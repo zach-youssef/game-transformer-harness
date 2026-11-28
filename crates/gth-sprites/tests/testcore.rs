@@ -7,7 +7,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gth_config::SpriteHw;
 use gth_core::Core;
 use gth_libretro_sys::*;
-use gth_sprites::{Error, Sprite, SpriteStream, VISIBLE};
+use gth_sprites::{Error, MaskCodes, Sprite, SpriteStream, VISIBLE};
 
 /// One core per process: the tests take turns.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -29,6 +29,10 @@ fn load(sprites: &str) -> Core {
 }
 
 const RIGHT: u16 = 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+const LEFT: u16 = 1 << RETRO_DEVICE_ID_JOYPAD_LEFT;
+const UP: u16 = 1 << RETRO_DEVICE_ID_JOYPAD_UP;
+const DOWN: u16 = 1 << RETRO_DEVICE_ID_JOYPAD_DOWN;
+const B: u16 = 1 << RETRO_DEVICE_ID_JOYPAD_B;
 const SELECT: u16 = 1 << RETRO_DEVICE_ID_JOYPAD_SELECT;
 const MAGENTA: u32 = 0x00FF_00FF;
 
@@ -142,4 +146,112 @@ fn binding_fails_with_the_reason() {
             .contains("no area \"Psikyo sprite lists\""),
         "{error}"
     );
+}
+
+/// The owner plane the test core's frame should leave, built from what it draws (docs/
+/// libretro.md, "Test core"): held buttons' cells, then the square at `square`, then the
+/// markers of `sprites` in list order, each over what came before.
+fn expected_plane(buttons: u16, square: (usize, usize), sprites: &[Sprite]) -> Vec<u16> {
+    let (width, height) = (320, 240);
+    let mut plane = vec![0u16; width * height];
+    let mut fill = |x: usize, y: usize, w: usize, h: usize, code: u16| {
+        for row in y..y + h {
+            plane[row * width + x..row * width + x + w].fill(code);
+        }
+    };
+    for id in (0..16).filter(|id| (buttons >> id) & 1 == 1) {
+        fill(id * 20, 0, 20, 8, 0xFF01);
+    }
+    fill(square.0, square.1, 16, 16, 0xFF00);
+    for (i, sprite) in sprites.iter().enumerate() {
+        let (x, y) = (sprite.x as usize, sprite.y as usize);
+        fill(
+            x,
+            y,
+            sprite.width.into(),
+            sprite.height.into(),
+            1 + i as u16,
+        );
+    }
+    plane
+}
+
+fn codes_at(plane: &[u8], x: usize, y: usize) -> u16 {
+    let at = 2 * (y * 320 + x);
+    u16::from_le_bytes([plane[at], plane[at + 1]])
+}
+
+/// After a frame, the owner plane says what drew each pixel, where a marker covers an
+/// earlier marker, the square and a button cell overlap: the plane is the frame's own, read
+/// with the list read before it.
+#[test]
+fn the_owner_plane_follows_the_draw_order() {
+    let _serial = serial();
+    let mut core = load("on");
+    let mut stream = SpriteStream::bind(SpriteHw::Testcore, &mut core).unwrap();
+    let codes = stream.bind_masks(&mut core).unwrap().clone();
+    assert_eq!(
+        codes,
+        MaskCodes {
+            backdrop: 0,
+            first_sprite: 1,
+            layers: vec![("square", 0xFF00), ("buttons", 0xFF01)],
+        }
+    );
+    // One life, then the square into the top left corner and 2 pixels down: its marker, at
+    // (6, 8), overlaps the first lives marker at (4, 10).
+    core.run_frames(1, SELECT);
+    core.run_frames(80, LEFT | UP);
+    core.run_frames(1, DOWN);
+    let (mut sprites, mut after) = (Vec::new(), Vec::new());
+    let (mut plane, mut first) = (Vec::new(), None);
+    for buttons in [B, B | RIGHT, 0] {
+        stream.read(&mut core, &mut sprites).unwrap();
+        core.run_frames(1, buttons);
+        plane.clear();
+        stream.read_mask(&mut core, &sprites, &mut plane).unwrap();
+        // The list buffered after the frame has the square's marker at its new centre.
+        stream.read(&mut core, &mut after).unwrap();
+        let square = (after[0].x as usize - 6, after[0].y as usize - 6);
+        let expected: Vec<u8> = expected_plane(buttons, square, &sprites)
+            .iter()
+            .flat_map(|code| code.to_le_bytes())
+            .collect();
+        assert_eq!(plane.len(), expected.len());
+        assert!(plane == expected, "buttons {buttons:#x}: the planes differ");
+        first.get_or_insert_with(|| (boxes(&sprites), plane.clone()));
+    }
+    // The first frame: B held, the square at (0, 2) and the markers from the list before it.
+    let (boxes, plane) = first.unwrap();
+    assert_eq!(boxes, [(6, 8, 4, 4), (4, 10, 4, 4)]);
+    assert_eq!(codes_at(&plane, 7, 9), 1);
+    assert_eq!(
+        codes_at(&plane, 7, 10),
+        2,
+        "the later marker covers the earlier"
+    );
+    assert_eq!(codes_at(&plane, 3, 3), 0xFF00, "the square covers B's cell");
+    assert_eq!(codes_at(&plane, 18, 3), 0xFF01);
+    assert_eq!(codes_at(&plane, 20, 20), 0);
+}
+
+/// A plane out of step with the list (a sprite code past its end) is refused, and a board
+/// whose core lacks the plane has no masks.
+#[test]
+fn a_plane_out_of_step_with_the_list_is_corrupt() {
+    let _serial = serial();
+    let mut core = load("on");
+    let mut stream = SpriteStream::bind(SpriteHw::Testcore, &mut core).unwrap();
+    stream.bind_masks(&mut core).unwrap();
+    core.run_frames(1, 0);
+    let mut plane = vec![7];
+    let error = stream.read_mask(&mut core, &[], &mut plane).unwrap_err();
+    assert!(matches!(error, Error::Corrupt { .. }), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("code 0x0001, which is no layer's"),
+        "{error}"
+    );
+    assert_eq!(plane, [7], "nothing appended");
 }

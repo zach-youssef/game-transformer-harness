@@ -140,14 +140,21 @@ cores in tests and CI: video, input, RAM, core options and savestates, with no R
   palette computed after the previous frame, the first frame after a load shows what the
   process ran before it (docs/games.md, `settle_frames`).
 - **Sprites**: with the `gth_testcore_sprites` core option `on` (default `off`, read at load),
-  the core registers the area interface (above, "Named areas") with one area, `gth_testcore
-  sprites`, and keeps a buffered marker list: after each frame (and on load, reset and
-  `unserialize`) it lists a 4x4 marker at the square's centre and one at (4 + 6i, 10) for each
+  the core registers the area interface (above, "Named areas") with two areas, `gth_testcore
+  sprites` and `gth_testcore owner plane` (below), and keeps a buffered marker list: after
+  each frame (and on load, reset and `unserialize`) it lists a 4x4 marker at the square's
+  centre and one at (4 + 6i, 10) for each
   of the first 8 lives (byte 8 of RAM), and the next frame draws them magenta (`0xFF00FF`) on
   top. The list derives from what savestates hold, so a load restores it. Layout: a count
   byte, then 9 entries of x, y (i16) and width, height (u8), little-endian. As with Psikyo's
-  lists, reading it between frames gives what the next frame draws. With the option `off`
-  nothing changes.
+  lists, reading it between frames gives what the next frame draws. The second area, `gth_testcore
+  owner plane`, is an owner plane like our FBNeo fork's Psikyo one (docs/recording-format.md,
+  "Sprite labels"): 320 x 240 native-endian u16 codes of what drew each pixel of the last drawn
+  frame, 0 for the background, `0xFF00` for the square, `0xFF01` for a held button's cell and
+  1 + its index in the list for a marker, which a later marker covers where they overlap
+  (the square's marker and a lives marker do when the square is near the top left). A
+  repeated frame (`gth_testcore_dupe`) leaves it as the frame it repeats drew it. With the
+  option `off` nothing changes.
 - **Input**: port 0 joypad, queried per button (not with `RETRO_DEVICE_ID_JOYPAD_MASK`).
 - **Audio**: 800 silent stereo frames per `retro_run`, through the batch callback.
 - **RAM**: `RETRO_MEMORY_SYSTEM_RAM` is 256 bytes, also registered with `SET_MEMORY_MAPS` at

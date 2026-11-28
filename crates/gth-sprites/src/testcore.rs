@@ -4,12 +4,13 @@
 
 use gth_core::Core;
 
-use crate::{Sprite, area};
+use crate::{MaskArea, MaskCodes, Sprite, area};
 
 const SPRITES: &str = "gth_testcore sprites";
 const MAX: usize = 9;
 const ENTRY_SIZE: usize = 6;
 const SIZE: usize = 1 + MAX * ENTRY_SIZE;
+const OWNER: &str = "gth_testcore owner plane";
 
 pub(crate) struct Testcore;
 
@@ -50,5 +51,17 @@ impl crate::Board for Testcore {
 
     fn screen(&self) -> [u32; 2] {
         [320, 240]
+    }
+
+    /// The square and the held buttons' cells stand in for tilemap layers.
+    fn mask_area(&self) -> Option<MaskArea> {
+        Some(MaskArea {
+            name: OWNER,
+            codes: MaskCodes {
+                backdrop: 0,
+                first_sprite: 1,
+                layers: vec![("square", 0xFF00), ("buttons", 0xFF01)],
+            },
+        })
     }
 }

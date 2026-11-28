@@ -8,7 +8,7 @@
 
 use gth_core::Core;
 
-use crate::{FLIP_X, FLIP_Y, Sprite, ZOOMED, area, i16_at, i32_at};
+use crate::{FLIP_X, FLIP_Y, MaskArea, MaskCodes, Sprite, ZOOMED, area, i16_at, i32_at};
 
 const LISTS: &str = "Psikyo sprite lists";
 const INDEX: &str = "Psikyo sprite list index";
@@ -22,6 +22,8 @@ const ENTRY_SIZE: usize = 32;
 const LEVELS: usize = 4;
 /// The driver's screen, which the sprite coordinates are in (`DrvInit`'s 320x224).
 const SCREEN: [u32; 2] = [320, 224];
+/// Our fork's owner plane (`psikyo.h`): who drew each pixel of the last drawn frame.
+const OWNER: &str = "Psikyo owner plane";
 
 pub(crate) struct Psikyo;
 
@@ -44,6 +46,19 @@ impl crate::Board for Psikyo {
 
     fn screen(&self) -> [u32; 2] {
         SCREEN
+    }
+
+    /// `PSIKYO_OWNER_*` in the fork's `psikyo.h`: 0 where only the backdrop clear reached,
+    /// 1 + the entry's index for a sprite, `0xFF00 + n` for tilemap layer `n`.
+    fn mask_area(&self) -> Option<MaskArea> {
+        Some(MaskArea {
+            name: OWNER,
+            codes: MaskCodes {
+                backdrop: 0,
+                first_sprite: 1,
+                layers: vec![("tilemap0", 0xFF00), ("tilemap1", 0xFF01)],
+            },
+        })
     }
 }
 

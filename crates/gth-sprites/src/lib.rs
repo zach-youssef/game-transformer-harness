@@ -7,6 +7,11 @@
 //! another board). [`SpriteStream::read`] then decodes, between frames, the list the *next*
 //! frame draws: every board's decoder reads the buffer its driver draws from, so reading
 //! before frame `f` labels frame `f`, whatever the observation rate.
+//!
+//! A board whose core also keeps an owner plane (our FBNeo fork's Psikyo renderer, the test
+//! core) gives sprite masks too: [`SpriteStream::bind_masks`] finds the plane, and
+//! [`SpriteStream::read_mask`], after a frame, copies who drew each of its pixels
+//! ([`MaskCodes`]).
 
 mod psikyo;
 mod testcore;
@@ -76,6 +81,34 @@ impl Sprite {
     }
 }
 
+/// What the codes of a board's owner plane mean ([`SpriteStream::read_mask`]): each native
+/// pixel holds the code of what the frame drew last there, after priority.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaskCodes {
+    /// Nothing but the background colour reached the pixel.
+    pub backdrop: u16,
+    /// A sprite's pixel holds `first_sprite + i` for the list's entry `i` (the list read
+    /// before the frame, [`SpriteStream::read`]).
+    pub first_sprite: u16,
+    /// The board's other layers (Psikyo's tilemaps), by name.
+    pub layers: Vec<(&'static str, u16)>,
+}
+
+impl MaskCodes {
+    /// Whether `code` is one of these for a list of `sprites` entries.
+    fn valid(&self, code: u16, sprites: usize) -> bool {
+        code == self.backdrop
+            || (code >= self.first_sprite && usize::from(code - self.first_sprite) < sprites)
+            || self.layers.iter().any(|&(_, layer)| layer == code)
+    }
+}
+
+/// A board's owner plane: its area's name and what its codes mean.
+pub(crate) struct MaskArea {
+    pub name: &'static str,
+    pub codes: MaskCodes,
+}
+
 /// Why a game has no sprite stream, or a read failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -105,6 +138,10 @@ trait Board: Send {
 
     /// `[width, height]` of the board's screen, which the coordinates are in.
     fn screen(&self) -> [u32; 2];
+
+    /// The board's owner plane, if its decoder knows one: a `width * height` array of
+    /// native-endian u16 codes over [`Board::screen`], rows top to bottom.
+    fn mask_area(&self) -> Option<MaskArea>;
 }
 
 /// A game's sprite stream: its board's decoder and screen, bound to the loaded core.
@@ -112,6 +149,8 @@ pub struct SpriteStream {
     hw: SpriteHw,
     board: Box<dyn Board>,
     screen: [u32; 2],
+    /// The owner plane, once [`SpriteStream::bind_masks`] has found it.
+    mask: Option<MaskArea>,
 }
 
 impl SpriteStream {
@@ -154,7 +193,84 @@ impl SpriteStream {
                 ),
             ));
         }
-        Ok(SpriteStream { hw, board, screen })
+        Ok(SpriteStream {
+            hw,
+            board,
+            screen,
+            mask: None,
+        })
+    }
+
+    /// Finds the board's owner plane in `core`, for [`SpriteStream::read_mask`], and returns
+    /// what its codes mean. Fails with [`Error::Unavailable`] if the board has none or the
+    /// core doesn't give it (a fork build older than the plane: docs/cores.md, "Forks").
+    pub fn bind_masks(&mut self, core: &mut Core) -> Result<&MaskCodes> {
+        let unavailable = |core: &Core, reason: String| Error::Unavailable {
+            hw: self.hw.name(),
+            core: core_name(core),
+            reason,
+        };
+        let Some(mask) = self.board.mask_area() else {
+            return Err(unavailable(
+                core,
+                "the board's decoder has no owner plane for sprite masks".into(),
+            ));
+        };
+        let found = area(core, mask.name, self.mask_len() * 2).map(|_| ());
+        found.map_err(|r| unavailable(core, r))?;
+        Ok(&self.mask.insert(mask).codes)
+    }
+
+    /// Pixels in an owner plane: the screen's.
+    fn mask_len(&self) -> usize {
+        self.screen[0] as usize * self.screen[1] as usize
+    }
+
+    /// Appends the owner plane of the frame that just ran to `out`, as little-endian u16
+    /// codes, `width * height` of them over [`SpriteStream::screen`], rows top to bottom.
+    /// `sprites` is the list read before that frame, whose indices the sprite codes are:
+    /// a code that is neither one of them nor another [`MaskCodes`] code fails with
+    /// [`Error::Corrupt`] (a plane out of step with the list). The plane is what the frame
+    /// drew: a frame the core didn't draw (repeated) leaves the one before.
+    ///
+    /// # Panics
+    /// If [`SpriteStream::bind_masks`] hasn't succeeded.
+    pub fn read_mask(&self, core: &mut Core, sprites: &[Sprite], out: &mut Vec<u8>) -> Result<()> {
+        let mask = self.mask.as_ref().expect("bind_masks first");
+        let corrupt = |core: &Core, reason: String| Error::Corrupt {
+            hw: self.hw.name(),
+            core: core_name(core),
+            reason,
+        };
+        let plane = match area(core, mask.name, self.mask_len() * 2) {
+            Ok(plane) => plane,
+            Err(reason) => return Err(corrupt(core, reason)),
+        };
+        let start = out.len();
+        out.reserve(plane.len());
+        let mut bad = None;
+        for (i, pixel) in plane.as_chunks::<2>().0.iter().enumerate() {
+            let code = u16::from_ne_bytes(*pixel);
+            if bad.is_none() && !mask.codes.valid(code, sprites.len()) {
+                bad = Some((i, code));
+            }
+            out.extend_from_slice(&code.to_le_bytes());
+        }
+        if let Some((i, code)) = bad {
+            out.truncate(start);
+            let width = self.screen[0] as usize;
+            return Err(corrupt(
+                core,
+                format!(
+                    "owner plane pixel ({}, {}) has code {code:#06x}, which is no layer's and \
+                     no sprite's of the {} listed",
+                    i % width,
+                    i / width,
+                    sprites.len()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     pub fn hw(&self) -> SpriteHw {
@@ -243,6 +359,21 @@ mod tests {
             ]
         );
         assert_eq!(out.len(), RECORD_SIZE);
+    }
+
+    #[test]
+    fn mask_codes_are_the_backdrop_a_layer_or_a_listed_sprite() {
+        let codes = MaskCodes {
+            backdrop: 0,
+            first_sprite: 1,
+            layers: vec![("a", 0xFF00), ("b", 0xFF01)],
+        };
+        let valid: Vec<u16> = [0, 1, 2, 3, 4, 0xFF00, 0xFF01, 0xFF02, 0xFFFF]
+            .into_iter()
+            .filter(|&code| codes.valid(code, 3))
+            .collect();
+        assert_eq!(valid, [0, 1, 2, 3, 0xFF00, 0xFF01]);
+        assert!(!codes.valid(1, 0));
     }
 
     #[test]

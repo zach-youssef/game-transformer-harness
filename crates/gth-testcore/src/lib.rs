@@ -43,6 +43,14 @@ const SPRITE_SIZE: usize = 6;
 /// The sprite list: a count byte, then `MAX_SPRITES` entries.
 const SPRITES_SIZE: usize = 1 + MAX_SPRITES * SPRITE_SIZE;
 const MARKER: usize = 4;
+/// The owner plane's area name: per pixel of the last drawn frame, a native-endian u16 code
+/// of what drew it, as our FBNeo fork's Psikyo owner plane (docs/libretro.md, "Test core").
+const OWNER_AREA: &CStr = c"gth_testcore owner plane";
+/// Owner codes: the background, then the square and the button cells as two "tilemap
+/// layers"; a marker's code is 1 + its index in the list.
+const OWNER_BACKDROP: u16 = 0;
+const OWNER_SQUARE: u16 = 0xFF00;
+const OWNER_BUTTONS: u16 = 0xFF01;
 /// Magenta: red 0xFF, which the background never has, and green 0, which no button cell has.
 const MARKER_COLOUR: u32 = 0x00FF_00FF;
 const VERSION: &CStr =
@@ -111,6 +119,9 @@ struct Game {
     /// state (square position, lives) as hardware buffers sprite RAM at vblank. Boxed so the
     /// area handed to the host stays put until `retro_unload_game`.
     sprites: Box<[u8; SPRITES_SIZE]>,
+    /// Who drew each pixel of the last drawn frame (`OWNER_*`, or 1 + a marker's index),
+    /// exposed with `sprites_on`; boxed, as the sprite list is, so the area stays put.
+    owner: Box<[u16]>,
     pixels: Vec<u32>,
 }
 
@@ -128,6 +139,7 @@ impl Game {
             previous: 0,
             sprites_on: options.sprites,
             sprites: Box::new([0; SPRITES_SIZE]),
+            owner: vec![OWNER_BACKDROP; WIDTH * HEIGHT].into_boxed_slice(),
             pixels: vec![0; WIDTH * HEIGHT],
         };
         game.reset();
@@ -202,31 +214,37 @@ impl Game {
         };
         let background = red << 16 | u32::from(self.frame as u8) << 8 | u32::from(self.rng as u8);
         self.pixels.fill(background);
+        self.owner.fill(OWNER_BACKDROP);
         let cell = WIDTH / 16;
         for id in (0..16).filter(|id| (buttons >> id) & 1 == 1) {
             for row in 0..STRIP {
                 let start = row * WIDTH + id * cell;
                 self.pixels[start..start + cell].fill(button_colour(id));
+                self.owner[start..start + cell].fill(OWNER_BUTTONS);
             }
         }
         let (x, y) = (self.x as usize, self.y as usize);
         for row in y..y + SQUARE {
             self.pixels[row * WIDTH + x..row * WIDTH + x + SQUARE].fill(SQUARE_COLOUR);
+            self.owner[row * WIDTH + x..row * WIDTH + x + SQUARE].fill(OWNER_SQUARE);
         }
         if self.sprites_on {
-            // The list buffered after the previous frame, on top of everything.
+            // The list buffered after the previous frame, on top of everything, in list
+            // order: a later marker covers an earlier one where they overlap.
             let count = usize::from(self.sprites[0]);
-            for entry in self.sprites[1..]
+            for (index, entry) in self.sprites[1..]
                 .as_chunks::<SPRITE_SIZE>()
                 .0
                 .iter()
                 .take(count)
+                .enumerate()
             {
                 let x = i16::from_le_bytes([entry[0], entry[1]]) as usize;
                 let y = i16::from_le_bytes([entry[2], entry[3]]) as usize;
                 let (w, h) = (usize::from(entry[4]), usize::from(entry[5]));
                 for row in y..y + h {
                     self.pixels[row * WIDTH + x..row * WIDTH + x + w].fill(MARKER_COLOUR);
+                    self.owner[row * WIDTH + x..row * WIDTH + x + w].fill(1 + index as u16);
                 }
             }
         }
@@ -623,7 +641,8 @@ pub unsafe extern "C" fn retro_load_game(game: *const retro_game_info) -> bool {
     true
 }
 
-/// The harness's named-area lookup: only [`SPRITES_AREA`], while a game is loaded.
+/// The harness's named-area lookup: [`SPRITES_AREA`] and [`OWNER_AREA`], while a game is
+/// loaded.
 ///
 /// # Safety
 /// `name` is a C string and `data`, `size` are writable, as gth-libretro-sys documents.
@@ -636,18 +655,23 @@ unsafe extern "C" fn get_area(
         return false;
     }
     // SAFETY: the caller passes a C string.
-    if unsafe { CStr::from_ptr(name) } != SPRITES_AREA {
-        return false;
-    }
+    let name = unsafe { CStr::from_ptr(name) };
     let guard = lock(&GAME);
     let Some(game) = guard.as_ref() else {
         return false;
     };
-    // SAFETY: the caller's out-pointers. The list is boxed, so it stays put until the game is
-    // unloaded.
+    let (ptr, len): (*const c_void, usize) = if name == SPRITES_AREA {
+        (game.sprites.as_ptr().cast(), SPRITES_SIZE)
+    } else if name == OWNER_AREA {
+        (game.owner.as_ptr().cast(), size_of_val(&*game.owner))
+    } else {
+        return false;
+    };
+    // SAFETY: the caller's out-pointers. The list and the plane are boxed, so they stay put
+    // until the game is unloaded.
     unsafe {
-        data.write(game.sprites.as_ptr().cast());
-        size.write(SPRITES_SIZE);
+        data.write(ptr);
+        size.write(len);
     }
     true
 }
