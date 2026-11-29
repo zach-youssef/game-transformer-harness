@@ -26,17 +26,24 @@ captures") export with them. Both games' owner planes (docs/recording-format.md,
 masks") are checked against the frames' colours, the palette and the sprites' boxes, and
 Gunbird's against its lists' boxes at both read timings (conftest.py's `SpriteCoverage`).
 
+Their RAM variables (games/<id>/README.md) are checked on a scripted session that scores and
+loses every ship, and their searches still narrow to the config's addresses.
+
 Skips without the ROM or the pinned core, as on CI (docs/testing.md); an FBNeo build without
 the fork's commits isn't the pinned one, so it skips too."""
 
 import itertools
+import tomllib
 
 import numpy as np
 import pytest
 
-from gtharness.capture import CREDIT_EVERY, PULSE, capture, player_name
-from gtharness.env import RetroEnv
+from gtharness import _native
+from gtharness.capture import CREDIT_EVERY, PULSE, SELECT, START, capture, player_name
+from gtharness.env import GAMES_DIR, RetroEnv
+from gtharness.ramsearch import assert_ram, run_script
 from gtharness.record import Record
+from gtharness.rewards import score_delta
 from gtharness.shards import SPRITE_VISIBLE, Shard, ShardOptions, export_shards
 
 GAMES = ["gunbird", "s1945"]
@@ -495,3 +502,152 @@ def test_the_coverage_check_tells_gunbird_s_read_timing(rom, core, tmp_path, spr
     # sprite pixels: the right timing is the one that covers them all.
     assert score[0] == 1.0, score
     assert max(score[-1], score[1]) < 0.995, score
+
+
+# RAM variables (games/<id>/game.toml's [ram], games/<id>/README.md): a scripted session from
+# the reset coins and starts a game, taps the shot until every ship is lost, and pins where
+# the score rises and the lives fall, while a RAM search over every view, filtered with the
+# same values, narrows to the config's score alone.
+RAM_FRAMESKIP = 3
+SHOT = 1  # flat action: no direction, the shot slot (game.toml: b)
+NOOP = 0
+# From the reset (attract mode): wait until the game takes a coin, coin, start, and wait
+# until the ship is in play (frames).
+CREDIT = [(0, 600), (SELECT, PULSE), (0, 30), (START, PULSE), (0, 60)]
+# Per game, measured at the pin with the shot tapped (held, it fires once, so scores
+# nothing): the score at some steps after the start, the (step, lives) of each death, and
+# the step and score at GAME OVER.
+RAM_PINS = {
+    "gunbird": {
+        "scores": {100: 200, 200: 600, 300: 1000, 400: 1600, 500: 2200, 600: 2400},
+        "deaths": [(199, 2), (530, 1), (672, 0)],
+    },
+    "s1945": {
+        # At step 239 the HUD's copy (0x22cc) still shows 3000: a step behind.
+        "scores": {140: 500, 180: 2000, 210: 2500, 239: 4000, 300: 5000, 400: 6500, 450: 7000},
+        "deaths": [(322, 2), (409, 1), (481, 0)],
+    },
+}
+
+
+@pytest.mark.parametrize("game_id", GAMES)
+def test_the_reset_ends_past_the_boot_garbage(game_id, rom, core):
+    """For the first 11 frames from power-on the [ram] bytes hold garbage (Gunbird's score reads
+    3183328701), which score_delta would pay as a reward on the first steps; the stub reset
+    runs 16 frames, so from it on the variables read 0 and attract mode pays nothing."""
+    rom(game_id)
+    core_path = core(game_id)
+    env = RetroEnv.from_game(
+        game_id,
+        core_path.parent.parent,
+        frameskip=1,
+        obs_size=(16, 16),
+        action_format="flat",
+        reward=score_delta,
+        sticky_prob=0.0,
+        max_episode_frames=None,
+        noop_max=0,
+        later_episodes="reload",
+        maxpool=False,
+        grayscale=False,
+        core_path=core_path,
+    )
+    try:
+        _, info = env.reset()
+        assert info["ram"] == {"score": 0, "lives": 0, "stage": 0}
+        for _ in range(30):
+            _, reward, _, _, info = env.step(SHOT)
+            assert reward == 0.0
+        assert info["ram"] == {"score": 0, "lives": 0, "stage": 0}
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("game_id", GAMES)
+def test_ram_score_rises_and_lives_fall_on_each_death(game_id, rom, core):
+    rom(game_id)
+    core_path = core(game_id)
+    env = RetroEnv.from_game(
+        game_id,
+        core_path.parent.parent,
+        frameskip=RAM_FRAMESKIP,
+        obs_size=(16, 16),  # nothing looks at the observations
+        action_format="flat",
+        reward=score_delta,
+        sticky_prob=0.0,
+        max_episode_frames=None,
+        noop_max=0,
+        later_episodes="reload",
+        maxpool=False,
+        grayscale=False,
+        core_path=core_path,
+    )
+    pins = RAM_PINS[game_id]
+    try:
+        env.reset()
+        # A developer tool's inputs, as gtharness.capture's: coin and start are no action.
+        env._core.run_inputs(CREDIT)
+        _, _, _, _, info = env.step(NOOP)
+        assert info["ram"] == {"score": 0, "lives": 3, "stage": 0}
+        search = _native.RamSearch(env._core, "system_ram", _native.ram_search_views())
+
+        scores, deaths, total = {}, [], 0.0
+        for step in itertools.count(1):
+            lives = info["ram"]["lives"]
+            _, reward, terminated, _, info = env.step(SHOT if step % 2 else NOOP)
+            total += reward
+            assert not terminated, "terminate stays 0 until G6"
+            if step in pins["scores"]:
+                scores[step] = info["ram"]["score"]
+                left = search.filter(env._core, "equals", pins["scores"][step])
+            if info["ram"]["lives"] != lives:
+                deaths.append((step, info["ram"]["lives"]))
+            if info["ram"]["lives"] == 0:
+                break
+            assert step < 2000, "no GAME OVER"
+        assert scores == pins["scores"]
+        assert deaths == pins["deaths"]
+        assert_ram(info["ram"], "stage", 0)
+        assert total == info["ram"]["score"] == max(pins["scores"].values())
+        # The score's view and the 2-byte view of its low word (the score is below 65536).
+        assert left == 2
+        found = search.candidates(left)
+    finally:
+        env.close()
+    variable = tomllib.loads((GAMES_DIR / game_id / "game.toml").read_text())["ram"]["score"]
+    # Both lie in the score's bytes, and the config's view is one of them.
+    start, end = variable["offset"], variable["offset"] + variable["size"]
+    assert all(start <= c["offset"] < end for c in found), found
+    assert "be4-swap16" in {c["view"] for c in found if c["offset"] == start}, found
+
+
+@pytest.mark.parametrize("game_id", GAMES)
+def test_lives_search_script_finds_the_configs_address(game_id, rom, core):
+    """games/<id>/searches/lives.toml narrows to the config's lives byte (and its BCD view):
+    the evidence for the address, rerun so a core bump that moves it is caught."""
+    rom(game_id)
+    core_path = core(game_id)
+    env = RetroEnv.from_game(
+        game_id,
+        core_path.parent.parent,
+        frameskip=1,
+        obs_size=(16, 16),
+        action_format="flat",
+        reward=score_delta,
+        sticky_prob=0.0,
+        max_episode_frames=None,
+        noop_max=0,
+        later_episodes="reload",
+        maxpool=False,
+        grayscale=False,
+        core_path=core_path,
+    )
+    try:
+        env.reset()
+        search, _ = run_script(env, GAMES_DIR / game_id / "searches" / "lives.toml")
+        found = search.candidates(10)
+    finally:
+        env.close()
+    variable = tomllib.loads((GAMES_DIR / game_id / "game.toml").read_text())["ram"]["lives"]
+    assert {(c["memory"], c["offset"]) for c in found} == {(variable["memory"], variable["offset"])}
+    assert (variable["size"], variable["encoding"]) in {(c["size"], c["encoding"]) for c in found}

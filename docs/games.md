@@ -109,6 +109,31 @@ file's header comment what is still a stub.
 - **Episode end**: `terminate = "lives == 0"`, where `lives` counts the ship in play; the
   play flag also drops at every area clear and under every banner, so it isn't an end.
 
+### Example: Psikyo (FBNeo arcade)
+
+`games/gunbird` and `games/s1945` have their RAM variables before the rest of their config
+(the reset and episode end are stubs until G6), so they show a variable found while the reset
+still leaves the game in attract mode. Until G6 a policy can't start a game, so `[ram]` rewards
+stay 0 and `gth evaluate` scores nothing on them:
+
+- **Credit**: the scripts and tests coin (Select) and start (Start) themselves after the
+  attract screens accept a coin (about frame 600), and drive the core directly for it, as
+  `gtharness.capture` does, since coin and start are no action.
+- **Memory**: FBNeo's 68k work RAM comes as host-endian 16-bit words, so the score, a 68k
+  long, is `be` with `swap16`, and a 68k byte at X is at offset X^1.
+- **Boot**: the RAM variables hold garbage for the first 11 frames from power-on (a ~3e9 score that
+  `score_delta` would pay), so the stub reset runs 16 frames, and a test pins that attract mode
+  pays 0.
+- **Shot**: held, it fires once, so a scoring session taps it (one step on, one off at
+  frameskip 3), which a search script can't do in a few steps: the score's search runs from
+  Python in `tests/test_psikyo.py` (`_native.RamSearch.filter` after the steps it pins).
+- **Lives** counts the ship in play (3 at the start, 0 with GAME OVER) but is 0 in attract
+  mode too (s1945's demo sets it while it plays), so `lives == 0` can end an episode only
+  once the reset starts a game.
+- **Stage** counts stages cleared; to reach a boss without playing well, the dumps rewrote
+  the lives byte through a savestate (find the work RAM's bytes in `core.serialize()`,
+  patch, `unserialize`), so there is no committed stage script.
+
 ### Atari (ALE core)
 
 `games/atari-<rom>` (ALE's ROM name with hyphens: `atari-ms-pacman`; the prefix keeps an
@@ -438,6 +463,8 @@ What narrows a search fastest (from `games/gunhed/searches/`):
   past 9999 drops the 2-byte BCD view of its low bytes.
 - A game that plays on without input (enemies kill the ship) gives lives and game-over
   scripts from the reset with no savestates.
+- A copy of the variable that the HUD draws from lags it after some changes (Strikers 1945's
+  score): filter `equals` at a step where the two differ, or both stay.
 
 ### Running a search
 

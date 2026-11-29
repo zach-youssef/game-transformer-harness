@@ -1,0 +1,44 @@
+# The ships, counting the one in play: coin and start from the reset, then sit still and let
+# the enemies hit the ship. The HUD shows 2 ship icons in reserve after the start, then 1 after
+# the first death (frame ~2445 from the reset), 0 after the second (~2741), and the third (~5058)
+# brings GAME OVER. Stand-alone, since the stub reset leaves the game in attract mode.
+# gth ram-search gunbird data games/gunbird/searches/lives.toml
+space = "system_ram"
+views = ["le1", "bcd1"]
+
+[[step]]                  # attract mode until the game takes a coin
+frames = 600
+
+[[step]]                  # coin
+press = ["select"]
+frames = 8
+
+[[step]]
+frames = 30
+
+[[step]]                  # start
+press = ["start"]
+frames = 8
+
+[[step]]                  # the ship is in play
+frames = 100
+expect = "equals"
+value = 3
+
+[[step]]
+frames = 1854
+expect = "decreased"
+
+[[step]]
+expect = "equals"
+value = 2
+
+[[step]]
+frames = 400
+expect = "equals"
+value = 1
+
+[[step]]
+frames = 2200
+expect = "equals"
+value = 0

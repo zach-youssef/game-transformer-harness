@@ -1,10 +1,10 @@
 # Gunbird (World), Psikyo.
-# Only [content] and [buttons] are final. Content: names, sizes and CRC-32s from FBNeo
+# [content], [buttons] and [ram] are final. Content: names, sizes and CRC-32s from FBNeo
 # a836e52 (src/burn/drv/psikyo/d_psikyo.cpp, gunbirdRomDesc), SHA-1s from MAME 0.289
 # (src/mame/psikyo/psikyo.cpp), whose CRC-32 matches for every member (docs/roms.md, "Content
 # tables"). Not listed: 3020.u19, 3021.u69, never dumped (NODUMP in both drivers, so no set
 # holds them). The rest is a stub, so the config parses and the ROM audit can check the
-# content, until G6 sets the orientation, reset and RAM variables.
+# content, until G6 sets the orientation, reset and episode end.
 
 core = "fbneo"
 settle_frames = 1         # FBNeo dupes a fresh process's first frame: verified (docs/games.md)
@@ -32,8 +32,36 @@ b = "shot"                # FBNeo's button 1: fires
 a = "bomb"                # FBNeo's button 2: bombs (each held from one state in play;
                           # Y and X do nothing)
 
+# RAM variables (games/gunbird/README.md): for rewards and scoring, never a policy's input.
+# The 68k work RAM is stored as host-endian 16-bit words, so a 68k long is "be" with swap16
+# and a 68k byte at address X is at offset X^1.
+[ram.score]
+memory = "system_ram"
+offset = 0x2f4
+size = 4                  # the score, a 68k long; the ones digit counts continues
+encoding = "be"
+swap16 = true
+
+[ram.lives]
+memory = "system_ram"
+offset = 0x328
+size = 1                  # ships including the one in play: 3 at the start, 0 from GAME OVER
+encoding = "le"           # (and in attract, where it is also 0 before a game)
+
+[ram.stage]
+memory = "system_ram"
+offset = 0xf6f
+size = 1                  # stages cleared, 0 in the first; +1 at each boss kill;
+encoding = "le"           # stage order is random, so this is a count, not which stage;
+                          # a new game after GAME OVER keeps it (only a power-on clears it)
+
 [reset]
-script = [{ press = [], frames = 1 }]   # stub until G6
+# Stub until G6: attract mode, past the boot frames. For the first 11 frames the [ram] bytes
+# hold power-on garbage (a ~3e9 score), which score_delta would pay as a reward; from the 12th
+# they are 0. A policy can't coin or start, so rewards stay 0 and `gth evaluate` scores nothing
+# until G6's reset starts a game.
+script = [{ press = [], frames = 16 }]
 
 [episode]
-terminate = "0"           # stub until G6: never ends
+terminate = "0"           # stub until G6: never ends (lives is 0 in attract, where the
+                          # stub reset leaves the game; "lives == 0" once G6 starts a game)
