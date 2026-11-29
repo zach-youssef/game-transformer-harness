@@ -194,6 +194,11 @@ package's library, so the helper runs `cargo build -p gth-testcore` itself (with
 when the tests are optimized; not `--target`) and takes the path from cargo's JSON output,
 which also works with any `CARGO_TARGET_DIR`.
 
+The library is `libgth_testcore.so` on Linux, `libgth_testcore.dylib` on macOS and
+`gth_testcore.dll` on Windows, where the MSVC target also writes its import library
+(`gth_testcore.dll.lib`) and debug symbols (`gth_testcore.pdb`) beside it. Code outside cargo
+that copies or loads the core uses these names (`LIBRARY` in `tests/conftest.py`).
+
 Python tests use the session fixture `testcore_path` (`tests/conftest.py`), which follows the
 same rule (`cargo build -p gth-testcore --message-format=json`, path from the JSON) before any
 test loads the core. It runs cargo directly rather than through a Rust helper under
