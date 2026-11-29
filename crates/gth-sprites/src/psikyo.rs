@@ -8,7 +8,9 @@
 
 use gth_core::Core;
 
-use crate::{FLIP_X, FLIP_Y, MaskArea, MaskCodes, Sprite, ZOOMED, area, i16_at, i32_at};
+use crate::{
+    FLIP_X, FLIP_Y, MaskArea, MaskCodes, Sprite, ZOOMED, area, i16_at, i32_at, require_areas,
+};
 
 const LISTS: &str = "Psikyo sprite lists";
 const INDEX: &str = "Psikyo sprite list index";
@@ -25,15 +27,15 @@ const SCREEN: [u32; 2] = [320, 224];
 /// Our fork's owner plane (`psikyo.h`): who drew each pixel of the last drawn frame.
 const OWNER: &str = "Psikyo owner plane";
 
-pub(crate) struct Psikyo;
+struct Psikyo;
 
-impl Psikyo {
-    pub fn bind(core: &mut Core) -> Result<Psikyo, String> {
-        area(core, LISTS, 2 * ENTRIES * ENTRY_SIZE)?;
-        area(core, INDEX, 4)?;
-        area(core, ENDS, 2 * LEVELS * 4)?;
-        Ok(Psikyo)
-    }
+/// The driver's three areas, through our fork's named-area interface.
+pub(crate) fn bind(core: &mut Core) -> Result<Box<dyn crate::Board>, String> {
+    require_areas(core)?;
+    area(core, LISTS, 2 * ENTRIES * ENTRY_SIZE)?;
+    area(core, INDEX, 4)?;
+    area(core, ENDS, 2 * LEVELS * 4)?;
+    Ok(Box::new(Psikyo))
 }
 
 impl crate::Board for Psikyo {

@@ -76,7 +76,8 @@ impl GameConfig {
         Some((crop.x, crop.y, crop.width, crop.height))
     }
 
-    /// The board whose sprite list labels shards (`psikyo`, `testcore`), or `None`.
+    /// The board whose sprite list labels shards (a `sprite_hw` name, docs/recording-format.md,
+    /// "Sprite labels"), or `None`.
     #[getter]
     fn sprite_hw(&self) -> Option<&'static str> {
         self.config.sprite_hw.map(|hw| hw.name())

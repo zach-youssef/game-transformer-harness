@@ -313,18 +313,31 @@ Shards can hold each replayed frame's hardware sprite table: what the board's sp
 drew, one record per sprite, as a training target (for an auxiliary head that locates the
 player, enemies and bullets). Like RAM, it is never a policy's input: `batches` leaves it out.
 
-The lists come from the driver's own buffers, not RAM: a game's `sprite_hw` (docs/games.md)
-names the board, and `gth-sprites` decodes its buffers through the core's named state areas
-(docs/libretro.md, "Named areas"). Boards so far:
+The lists come from the driver's or the console's own sprite tables, not game RAM: a game's
+`sprite_hw` (docs/games.md) names the board, and `gth-sprites` decodes the board's table from
+what its core gives. Each board binds its own sources: an arcade board on our FBNeo fork reads
+the core's named state areas (docs/libretro.md, "Named areas"), a console board the core's
+memory (`Core::memory`, the memory map). Each board has its own doc, with its games, core,
+sources, which list a read gives, what the fields mean for it, and its owner plane if any:
 
-| `sprite_hw` | Games | Core |
+| `sprite_hw` | Board | Decoder |
 |---|---|---|
-| `psikyo` | Psikyo's 68EC020 boards: `gunbird`, `s1945` (and the other `psikyo.cpp` sets) | our FBNeo fork (docs/cores.md, "Forks") |
-| `testcore` | the test core, with `gth_testcore_sprites = "on"` (docs/libretro.md, "Test core") | `gth_testcore` |
+| `psikyo` | Psikyo's 68EC020 boards ([sprite-boards/psikyo.md](sprite-boards/psikyo.md)) | written |
+| `testcore` | the test core's marker list ([sprite-boards/testcore.md](sprite-boards/testcore.md)) | written |
+| `toaplan1` | Toaplan 1 ([sprite-boards/toaplan1.md](sprite-boards/toaplan1.md)) | stub |
+| `gp9001` | Toaplan 2's GP9001 ([sprite-boards/gp9001.md](sprite-boards/gp9001.md)) | stub |
+| `cave68k` | Cave's 68000 boards ([sprite-boards/cave68k.md](sprite-boards/cave68k.md)) | stub |
+| `pgm` | IGS PolyGame Master ([sprite-boards/pgm.md](sprite-boards/pgm.md)) | stub |
+| `nes` | NES ([sprite-boards/nes.md](sprite-boards/nes.md)) | stub |
+| `pce` | PC Engine ([sprite-boards/pce.md](sprite-boards/pce.md)) | stub |
+| `genesis` | Genesis ([sprite-boards/genesis.md](sprite-boards/genesis.md)) | stub |
 
-Boards double-buffer the list: Psikyo's driver copies sprite RAM into one buffer at each
-vblank and draws the other. The decoder reads the buffer the next frame draws, so the list
-read just before frame f runs is exactly what frame f shows. It reads before every frame, so
+A stub board's binding fails with "decoder not written". A decoder's change fills in its
+board's doc and flips its row here.
+
+Boards double-buffer the list (Psikyo's driver, for one, copies sprite RAM into one buffer at
+each vblank and draws the other). The decoder reads the buffer the next frame draws, so the
+list read just before frame f runs is exactly what frame f shows. It reads before every frame, so
 the lists don't depend on `frameskip` or the filter: `sprite_offsets` lines up with the
 per-frame arrays, and a later per-frame (or per-sample) field, such as audio, sits beside it
 without touching it.
@@ -343,17 +356,16 @@ A record is 18 bytes, little-endian and packed (`gtharness.shards.SPRITE_DTYPE`,
 |---|---|---|
 | `x`, `y` | `int16` | The box's top-left corner in native screen pixels (`sprite_screen`); negative or past the screen when it hangs off an edge. |
 | `width`, `height` | `uint16` | The box as drawn, after the board's zoom. |
-| `code` | `uint32` | The board's tile code of the first tile (Psikyo: the tile LUT index). |
-| `palette` | `uint16` | The board's palette number (Psikyo: 0-31). |
-| `cols`, `rows` | `uint8` | Tiles across and down (Psikyo: 1-8). |
-| `priority` | `uint8` | The board's priority level (Psikyo: 0-3, FBNeo's layer order). |
+| `code` | `uint32` | The board's tile code of the first tile. |
+| `palette` | `uint16` | The board's palette number. |
+| `cols`, `rows` | `uint8` | Tiles across and down. |
+| `priority` | `uint8` | The board's priority level. |
 | `flags` | `uint8` | Bit 0 flip x, bit 1 flip y, bit 2 visible (the box overlaps the screen; boards keep off-screen sprites in their lists), bit 3 zoomed. Visible says where the box is, not that anything shows: a box of transparent tiles, or one drawn under a higher tilemap, is still visible. |
 
-Coordinates stay native: mapping them through the shard's crop, orientation and resize to the
-observation is the consumer's (training, P10), so one shard serves any target layout.
-For Psikyo, a sprite of `cols` x `rows` 16-pixel tiles is `16 * cols` wide, or with zoom
-`z = xzoom` it starts `(cols * z + 3) / 4` pixels right of `x` and is `cols * (32 - z) / 2`
-wide (likewise down), as FBNeo's `PsikyoSpriteRender` draws it.
+What `code`, `palette`, `cols`, `rows` and `priority` hold, and how zoom sizes a box, is the
+board's (its doc). Coordinates stay native: mapping them through the shard's crop, orientation
+and resize to the observation is the consumer's (training, P10), so one shard serves any
+target layout.
 
 `--sprites yes` refuses (`ConfigError`, before anything runs) a recording whose `game.toml`
 has no `sprite_hw`; a core that can't give the list (a stock core without the named-area
@@ -367,14 +379,15 @@ tiles, a sprite under a later one, or one drawn under a higher tilemap shows few
 none. `--sprite-masks yes` (which needs `--sprites yes`) adds each sample's **owner plane**:
 per native pixel of `sprite_screen`, the code of what the sample's frame drew last there,
 after priority. The board's renderer writes it beside each colour write (for Psikyo, our
-FBNeo fork's `PLOTPIXEL`, docs/cores.md, "Forks"), and `gth-sprites` reads it through the
-named area the board's decoder names (`SpriteStream::bind_masks`, `read_mask`).
+FBNeo fork's `PLOTPIXEL`, docs/sprite-boards/psikyo.md), and `gth-sprites` reads it through
+the named area the board's decoder names (`SpriteStream::bind_masks`, `read_mask`). Only
+boards whose doc names an owner plane have one.
 
 | Code | Pixel |
 |---|---|
 | `backdrop` (0) | Nothing drawn but the background colour. |
 | `first_sprite + i` (1 + i) | Opaque pixel of entry `i` of the sample's sprite list: frame index `episode_frame - 1` (`Shard.sample_sprites`), the list read before the frame the observation shows. |
-| `layers[name]` | The board's other layers. Psikyo: `tilemap0` 0xFF00 and `tilemap1` 0xFF01; the test core: `square` 0xFF00, `buttons` 0xFF01. |
+| `layers[name]` | The board's other layers, named in its doc (Psikyo: `tilemap0` 0xFF00 and `tilemap1` 0xFF01). |
 
 A plane holding any other code (one past the list's end) fails the export: the plane and the
 list would be out of step. With `maxpool`, the plane is the step's last frame's, which the
@@ -390,17 +403,7 @@ so they compress well (about 3 KB a Gunbird sample; the costs are in docs/perfor
 decode, `Shard.sprite_mask_codes` gives the codes, and `visible_px(planes, len(list), codes)`
 (`int64[..., sprites]`, pixels of each listed sprite that reach the screen), `sprite_visible`
 and `layer_mask` turn planes into masks. Like the lists, masks are labels, never a policy's
-input. On two 7,200-frame random-play captures of Gunbird, 8.7% of the listed sprites with
-the visible flag show no pixel (`visible_px` 0), and no sprite without it shows one. A one-off
-measurement on the frames labelled by hand for the research repo's sprite-grouping
-experiment (experiments/2026-11-27-sprite-grouping; each sprite's first label against
-`visible_px` of the same list entry, its capture replayed and exported with masks; 2,516
-sprites): 6.6% of Gunbird's and 30.3% of Strikers 1945's sprites show no pixel, while the
-labels mark 44% and 39% as showing nothing. Of the marked sprites 45% have no pixel and 48%
-more than 16, such as large boss and title-screen sprites and opaque black panels. A mark
-there means nothing the eye takes for an object, not no pixel, so the two aren't
-interchangeable. `tests/test_psikyo.py` checks both games' planes
-against the frames' colours and the sprites' boxes.
+input. How often a listed sprite shows no pixel is measured per board (docs/sprite-boards/psikyo.md).
 
 ### Labels and samples
 

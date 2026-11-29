@@ -1124,6 +1124,45 @@ fn a_sprite_export_without_a_sprite_stream_says_why() {
     assert!(!out.exists());
 }
 
+/// Each board binds itself: the named-area check is the area-reading boards' own, so a board
+/// whose decoder isn't written says so on any core, with or without the area interface.
+#[test]
+fn a_board_without_a_decoder_says_so_on_any_core() {
+    use gth_config::SpriteHw;
+    let _serial = serial();
+    let dir = TempDir::new();
+    let content = content(&dir.0);
+    for game in [game(), sprite_game()] {
+        let has_areas = game.core_options.contains_key("gth_testcore_sprites");
+        let mut core = load(&game, &content);
+        assert_eq!(core.has_areas(), has_areas);
+        for hw in SpriteHw::ALL {
+            let result = gth_sprites::SpriteStream::bind(hw, &mut core);
+            let expected = match hw {
+                SpriteHw::Testcore if has_areas => None,
+                SpriteHw::Psikyo | SpriteHw::Testcore if !has_areas => {
+                    Some("named-area interface".to_owned())
+                }
+                SpriteHw::Psikyo => Some("no area \"Psikyo sprite lists\"".to_owned()),
+                _ => Some(format!(
+                    "no {} sprite stream from core gth-testcore {}: decoder not written",
+                    hw.name(),
+                    env!("CARGO_PKG_VERSION")
+                )),
+            };
+            match (result, expected) {
+                (Ok(_), None) => {}
+                (Err(error), Some(expected)) => {
+                    assert!(matches!(error, gth_sprites::Error::Unavailable { .. }));
+                    assert!(error.to_string().contains(&expected), "{hw:?}: {error}");
+                }
+                (result, expected) => panic!("{hw:?}: {:?}, expected {expected:?}", result.err()),
+            }
+        }
+        drop(core);
+    }
+}
+
 /// Each kept sample's owner plane (docs/recording-format.md, "Sprite masks"): the plane of
 /// the frame its observation shows, chunked as the frames, whose sprite codes index the list
 /// read before that frame.

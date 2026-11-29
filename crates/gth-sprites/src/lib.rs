@@ -2,9 +2,12 @@
 //! sprite table, decoded from the core's named state areas (docs/libretro.md, "Named areas")
 //! into one record per sprite. They are training targets only, never a policy's input.
 //!
-//! [`SpriteStream::bind`] finds a board's areas once after the game is loaded and fails with
-//! a reason when the core can't give them (a core without the area interface, or a game on
-//! another board). [`SpriteStream::read`] then decodes, between frames, the list the *next*
+//! [`SpriteStream::bind`] finds a board's sources once after the game is loaded and fails
+//! with a reason when the core can't give them (a core without the area interface, a game on
+//! another board, or a board whose decoder isn't written yet). Each board's module binds
+//! itself, so a board can read named areas (the FBNeo fork's) or a core's memory
+//! (`Core::memory`, the memory map) as its core offers; docs/sprite-boards/ has one doc per
+//! board. [`SpriteStream::read`] then decodes, between frames, the list the *next*
 //! frame draws: every board's decoder reads the buffer its driver draws from, so reading
 //! before frame `f` labels frame `f`, whatever the observation rate.
 //!
@@ -13,8 +16,15 @@
 //! [`SpriteStream::read_mask`], after a frame, copies who drew each of its pixels
 //! ([`MaskCodes`]).
 
+mod cave68k;
+mod genesis;
+mod gp9001;
+mod nes;
+mod pce;
+mod pgm;
 mod psikyo;
 mod testcore;
+mod toaplan1;
 
 use gth_config::SpriteHw;
 use gth_core::Core;
@@ -155,31 +165,29 @@ pub struct SpriteStream {
 
 impl SpriteStream {
     /// Binds `hw`'s decoder to `core`, which has loaded the game. Fails with
-    /// [`Error::Unavailable`] if the core has no area interface (a stock core, or a fork
-    /// older than the interface: docs/cores.md, "Forks"), lacks the board's areas, or draws
-    /// a frame of another size than the board's screen (rotated).
+    /// [`Error::Unavailable`] if the core can't give the board's sources (for a board read
+    /// through named areas: a core without the area interface, such as a stock core or a fork
+    /// older than it, docs/cores.md, "Forks", or one without the board's areas), if the
+    /// board's decoder isn't written yet, or if the core draws a frame of another size than
+    /// the board's screen (rotated).
     pub fn bind(hw: SpriteHw, core: &mut Core) -> Result<SpriteStream> {
         let unavailable = |core: &Core, reason: String| Error::Unavailable {
             hw: hw.name(),
             core: core_name(core),
             reason,
         };
-        if !core.has_areas() {
-            return Err(unavailable(
-                core,
-                "the core has no named-area interface (GTH_ENVIRONMENT_SET_AREA_INTERFACE: \
-                 our FBNeo fork's, docs/libretro.md)"
-                    .into(),
-            ));
-        }
-        let board: Box<dyn Board> = match hw {
-            SpriteHw::Psikyo => {
-                Box::new(psikyo::Psikyo::bind(core).map_err(|r| unavailable(core, r))?)
-            }
-            SpriteHw::Testcore => {
-                Box::new(testcore::Testcore::bind(core).map_err(|r| unavailable(core, r))?)
-            }
+        let board = match hw {
+            SpriteHw::Psikyo => psikyo::bind(core),
+            SpriteHw::Testcore => testcore::bind(core),
+            SpriteHw::Toaplan1 => toaplan1::bind(core),
+            SpriteHw::Gp9001 => gp9001::bind(core),
+            SpriteHw::Cave68k => cave68k::bind(core),
+            SpriteHw::Pgm => pgm::bind(core),
+            SpriteHw::Nes => nes::bind(core),
+            SpriteHw::Pce => pce::bind(core),
+            SpriteHw::Genesis => genesis::bind(core),
         };
+        let board = board.map_err(|reason| unavailable(core, reason))?;
         // The coordinates are the board's; the frame must be drawn in the same space (not
         // rotated, as FBNeo's vertical mode would), or VISIBLE and any mapping would be off.
         let screen = board.screen();
@@ -308,6 +316,22 @@ impl SpriteStream {
 fn core_name(core: &Core) -> String {
     let info = core.system_info();
     format!("{} {}", info.library_name, info.library_version)
+}
+
+/// Why a stub board's `bind` fails: its decoder is a later task's (docs/sprite-boards/).
+pub(crate) const NOT_WRITTEN: &str = "decoder not written";
+
+/// Fails, saying why, if `core` has no named-area interface: the check of every board read
+/// through named areas, before it looks up its own.
+pub(crate) fn require_areas(core: &Core) -> Result<(), String> {
+    if core.has_areas() {
+        return Ok(());
+    }
+    Err(
+        "the core has no named-area interface (GTH_ENVIRONMENT_SET_AREA_INTERFACE: our FBNeo \
+         fork's, docs/libretro.md)"
+            .into(),
+    )
 }
 
 /// Area `name` of `core`, checked to be `len` bytes.

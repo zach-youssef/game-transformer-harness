@@ -4,7 +4,7 @@
 
 use gth_core::Core;
 
-use crate::{MaskArea, MaskCodes, Sprite, area};
+use crate::{MaskArea, MaskCodes, Sprite, area, require_areas};
 
 const SPRITES: &str = "gth_testcore sprites";
 const MAX: usize = 9;
@@ -12,13 +12,13 @@ const ENTRY_SIZE: usize = 6;
 const SIZE: usize = 1 + MAX * ENTRY_SIZE;
 const OWNER: &str = "gth_testcore owner plane";
 
-pub(crate) struct Testcore;
+struct Testcore;
 
-impl Testcore {
-    pub fn bind(core: &mut Core) -> Result<Testcore, String> {
-        area(core, SPRITES, SIZE)?;
-        Ok(Testcore)
-    }
+/// The marker list, through the test core's named-area interface.
+pub(crate) fn bind(core: &mut Core) -> Result<Box<dyn crate::Board>, String> {
+    require_areas(core)?;
+    area(core, SPRITES, SIZE)?;
+    Ok(Box::new(Testcore))
 }
 
 impl crate::Board for Testcore {

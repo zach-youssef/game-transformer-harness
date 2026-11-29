@@ -50,8 +50,8 @@ pub struct GameConfig {
     pub atari_minimal_actions: Vec<u8>,
 }
 
-/// A sprite hardware decoder (`sprite_hw`): which state areas hold the drawn sprite list and
-/// how to read it.
+/// A sprite hardware decoder (`sprite_hw`): where the core holds the drawn sprite list (named
+/// areas or memory) and how to read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SpriteHw {
@@ -59,14 +59,50 @@ pub enum SpriteHw {
     Psikyo,
     /// The test core's marker list (`gth_testcore_sprites = "on"`).
     Testcore,
+    /// Toaplan 1 (FBNeo `d_toaplan1.cpp`). Decoder not written: binding fails.
+    Toaplan1,
+    /// Toaplan 2's GP9001 VDP (FBNeo `toa_gp9001.cpp`). Decoder not written: binding fails.
+    Gp9001,
+    /// Cave's 68000 boards (FBNeo `cave_sprite.cpp`). Decoder not written: binding fails.
+    Cave68k,
+    /// IGS PolyGame Master (FBNeo `pgm_draw.cpp`). Decoder not written: binding fails.
+    Pgm,
+    /// The NES PPU's OAM (fceumm). Decoder not written: binding fails.
+    Nes,
+    /// The PC Engine VDC's sprite attribute table (beetle-pce-fast). Decoder not written:
+    /// binding fails.
+    Pce,
+    /// The Genesis VDP's sprite attribute table (genesis_plus_gx). Decoder not written:
+    /// binding fails.
+    Genesis,
 }
 
 impl SpriteHw {
+    /// Every board, in declaration order.
+    pub const ALL: [SpriteHw; 9] = [
+        SpriteHw::Psikyo,
+        SpriteHw::Testcore,
+        SpriteHw::Toaplan1,
+        SpriteHw::Gp9001,
+        SpriteHw::Cave68k,
+        SpriteHw::Pgm,
+        SpriteHw::Nes,
+        SpriteHw::Pce,
+        SpriteHw::Genesis,
+    ];
+
     /// The name in `game.toml` and in a shard's `meta.json` (`sprite_hw`).
     pub fn name(self) -> &'static str {
         match self {
             SpriteHw::Psikyo => "psikyo",
             SpriteHw::Testcore => "testcore",
+            SpriteHw::Toaplan1 => "toaplan1",
+            SpriteHw::Gp9001 => "gp9001",
+            SpriteHw::Cave68k => "cave68k",
+            SpriteHw::Pgm => "pgm",
+            SpriteHw::Nes => "nes",
+            SpriteHw::Pce => "pce",
+            SpriteHw::Genesis => "genesis",
         }
     }
 }
@@ -655,6 +691,29 @@ gth_testcore_step = "4"
         assert_eq!(config.core_options["gth_testcore_step"], "4");
         assert_eq!(config.sprite_hw, Some(SpriteHw::Testcore));
         assert_eq!(SpriteHw::Psikyo.name(), "psikyo");
+        // `ALL` holds every board: the match fails to compile on a new variant, which then
+        // needs a place in `ALL` (and its count here).
+        let index = |hw: SpriteHw| match hw {
+            SpriteHw::Psikyo => 0,
+            SpriteHw::Testcore => 1,
+            SpriteHw::Toaplan1 => 2,
+            SpriteHw::Gp9001 => 3,
+            SpriteHw::Cave68k => 4,
+            SpriteHw::Pgm => 5,
+            SpriteHw::Nes => 6,
+            SpriteHw::Pce => 7,
+            SpriteHw::Genesis => 8,
+        };
+        assert_eq!(SpriteHw::ALL.map(index), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        // `name` is the game.toml spelling of every board.
+        for hw in SpriteHw::ALL {
+            let toml = format!("sprite_hw = \"{}\"", hw.name());
+            let text = full().replacen("sprite_hw = \"testcore\"", &toml, 1);
+            assert_eq!(
+                GameConfig::parse(&text, "full").unwrap().sprite_hw,
+                Some(hw)
+            );
+        }
         assert_eq!(config.atari_minimal_actions, [0, 1, 3, 4, 11, 12]);
         let again = GameConfig::parse(&config.to_toml(), "round trip").unwrap();
         assert_eq!(again, config);
