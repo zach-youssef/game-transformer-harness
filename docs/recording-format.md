@@ -335,12 +335,27 @@ sources, which list a read gives, what the fields mean for it, and its owner pla
 A stub board's binding fails with "decoder not written". A decoder's change fills in its
 board's doc and flips its row here.
 
-Boards double-buffer the list (Psikyo's driver, for one, copies sprite RAM into one buffer at
-each vblank and draws the other). The decoder reads the buffer the next frame draws, so the
-list read just before frame f runs is exactly what frame f shows. It reads before every frame, so
-the lists don't depend on `frameskip` or the filter: `sprite_offsets` lines up with the
-per-frame arrays, and a later per-frame (or per-sample) field, such as audio, sits beside it
-without touching it.
+Each board has a **read timing** (`gth_sprites::ReadTiming`, in its doc): when, between
+frames, its buffer holds a frame's list.
+
+- `BeforeFrame`: the buffer holds the list the *next* frame draws, because the driver draws
+  from a list it buffered earlier (Psikyo's driver copies sprite RAM into one buffer at each
+  vblank and draws the other). The list read just before frame f runs is what frame f shows.
+- `AfterFrame`: the buffer holds the list the frame that just ran drew (a list the driver
+  decodes while drawing; a console's sprite table is expected to be one, unless its core runs
+  the vblank lines, where games update it, inside `retro_run`). The list read just after
+  frame f runs is what frame f showed.
+
+A board doc's expected timing is a hypothesis until its decoder's coverage check (below)
+measures it.
+
+The exporter calls `SpriteStream::before_frame` before each frame and `after_frame` after it,
+and each reads only at the board's timing, so frame index i holds frame i + 1's own list
+either way. A read after frame f is the same read as one before frame f + 1, so a board read
+at the wrong timing labels every frame with its neighbour's list: a box is one frame off, which
+a coverage check catches. It reads around every frame, so the lists don't depend on
+`frameskip` or the filter: `sprite_offsets` lines up with the per-frame arrays, and a later
+per-frame (or per-sample) field, such as audio, sits beside it without touching it.
 
 Members:
 
@@ -386,7 +401,7 @@ boards whose doc names an owner plane have one.
 | Code | Pixel |
 |---|---|
 | `backdrop` (0) | Nothing drawn but the background colour. |
-| `first_sprite + i` (1 + i) | Opaque pixel of entry `i` of the sample's sprite list: frame index `episode_frame - 1` (`Shard.sample_sprites`), the list read before the frame the observation shows. |
+| `first_sprite + i` (1 + i) | Opaque pixel of entry `i` of the sample's sprite list: frame index `episode_frame - 1` (`Shard.sample_sprites`), the list of the frame the observation shows. |
 | `layers[name]` | The board's other layers, named in its doc (Psikyo: `tilemap0` 0xFF00 and `tilemap1` 0xFF01). |
 
 A plane holding any other code (one past the list's end) fails the export: the plane and the

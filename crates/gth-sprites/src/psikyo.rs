@@ -9,7 +9,8 @@
 use gth_core::Core;
 
 use crate::{
-    FLIP_X, FLIP_Y, MaskArea, MaskCodes, Sprite, ZOOMED, area, i16_at, i32_at, require_areas,
+    FLIP_X, FLIP_Y, MaskArea, MaskCodes, ReadTiming, Sprite, ZOOMED, area, i16_at, i32_at,
+    require_areas,
 };
 
 const LISTS: &str = "Psikyo sprite lists";
@@ -44,6 +45,11 @@ impl crate::Board for Psikyo {
             .areas([LISTS, INDEX, ENDS])
             .ok_or("the core no longer has its areas")?;
         read_lists(lists, index, ends, out)
+    }
+
+    /// The driver draws the buffer it filled a vblank before (module doc).
+    fn timing(&self) -> ReadTiming {
+        ReadTiming::BeforeFrame
     }
 
     fn screen(&self) -> [u32; 2] {

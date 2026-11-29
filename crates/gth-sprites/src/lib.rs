@@ -1,15 +1,21 @@
 //! Sprite-list labels (docs/recording-format.md, "Sprite labels"): each frame's hardware
-//! sprite table, decoded from the core's named state areas (docs/libretro.md, "Named areas")
-//! into one record per sprite. They are training targets only, never a policy's input.
+//! sprite table, decoded from what the core gives (named state areas, docs/libretro.md,
+//! "Named areas", or the core's memory) into one record per sprite. They are training
+//! targets only, never a policy's input.
 //!
 //! [`SpriteStream::bind`] finds a board's sources once after the game is loaded and fails
 //! with a reason when the core can't give them (a core without the area interface, a game on
 //! another board, or a board whose decoder isn't written yet). Each board's module binds
 //! itself, so a board can read named areas (the FBNeo fork's) or a core's memory
 //! (`Core::memory`, the memory map) as its core offers; docs/sprite-boards/ has one doc per
-//! board. [`SpriteStream::read`] then decodes, between frames, the list the *next*
-//! frame draws: every board's decoder reads the buffer its driver draws from, so reading
-//! before frame `f` labels frame `f`, whatever the observation rate.
+//! board.
+//!
+//! Each board also says when its buffer holds a frame's list ([`ReadTiming`]): before the
+//! frame runs, when the driver draws from a list it buffered earlier (Psikyo), or after, when
+//! the buffer is the list the frame just drew (Cave's decoded list, every console's sprite
+//! table). A caller labels frame `f` by calling [`SpriteStream::before_frame`] before it runs
+//! and [`SpriteStream::after_frame`] after, which read only at the board's timing, so the
+//! list then in hand is frame `f`'s, whatever the observation rate.
 //!
 //! A board whose core also keeps an owner plane (our FBNeo fork's Psikyo renderer, the test
 //! core) gives sprite masks too: [`SpriteStream::bind_masks`] finds the plane, and
@@ -140,11 +146,28 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// When a board's buffer holds a frame's sprite list (docs/recording-format.md, "Sprite
+/// labels"). An after-frame read of frame `f` is the same read as a before-frame read of
+/// frame `f + 1` (nothing runs between them), so a wrong timing labels every frame with its
+/// neighbour's list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadTiming {
+    /// Between frames, the buffer holds the list the *next* frame draws: read it before frame
+    /// `f` runs to label `f` (Psikyo, whose driver draws a list it buffered a vblank before).
+    BeforeFrame,
+    /// Between frames, the buffer holds the list the frame that just ran drew: read it after
+    /// frame `f` runs to label `f`.
+    AfterFrame,
+}
+
 /// A board's decoder, bound to a loaded core.
 trait Board: Send {
-    /// Appends the sprites the next frame draws to `out`, in the board's list order, with
-    /// every field but [`VISIBLE`] set.
+    /// Appends the sprites of the frame [`Board::timing`] says (the next one, or the one that
+    /// just ran) to `out`, in the board's list order, with every field but [`VISIBLE`] set.
     fn read(&self, core: &mut Core, out: &mut Vec<Sprite>) -> Result<(), String>;
+
+    /// When the buffer [`Board::read`] decodes holds a frame's list.
+    fn timing(&self) -> ReadTiming;
 
     /// `[width, height]` of the board's screen, which the coordinates are in.
     fn screen(&self) -> [u32; 2];
@@ -236,7 +259,8 @@ impl SpriteStream {
 
     /// Appends the owner plane of the frame that just ran to `out`, as little-endian u16
     /// codes, `width * height` of them over [`SpriteStream::screen`], rows top to bottom.
-    /// `sprites` is the list read before that frame, whose indices the sprite codes are:
+    /// `sprites` is that frame's list (read before it or after it, at the board's
+    /// [`ReadTiming`]), whose indices the sprite codes are:
     /// a code that is neither one of them nor another [`MaskCodes`] code fails with
     /// [`Error::Corrupt`] (a plane out of step with the list). The plane is what the frame
     /// drew: a frame the core didn't draw (repeated) leaves the one before.
@@ -292,8 +316,35 @@ impl SpriteStream {
         self.screen
     }
 
-    /// Replaces `out` with the sprites the next frame (the next `retro_run`) draws. Call it
-    /// between frames; reading before frame `f` gives frame `f`'s list.
+    /// When the board's buffer holds a frame's list.
+    pub fn timing(&self) -> ReadTiming {
+        self.board.timing()
+    }
+
+    /// Call before each frame runs: with [`ReadTiming::BeforeFrame`], replaces `out` with the
+    /// list that frame draws ([`SpriteStream::read`]); otherwise does nothing. With
+    /// [`SpriteStream::after_frame`] after the frame, `out` then holds the frame's list.
+    pub fn before_frame(&self, core: &mut Core, out: &mut Vec<Sprite>) -> Result<()> {
+        match self.timing() {
+            ReadTiming::BeforeFrame => self.read(core, out),
+            ReadTiming::AfterFrame => Ok(()),
+        }
+    }
+
+    /// Call after each frame runs: with [`ReadTiming::AfterFrame`], replaces `out` with the
+    /// list the frame drew ([`SpriteStream::read`]); otherwise does nothing.
+    pub fn after_frame(&self, core: &mut Core, out: &mut Vec<Sprite>) -> Result<()> {
+        match self.timing() {
+            ReadTiming::AfterFrame => self.read(core, out),
+            ReadTiming::BeforeFrame => Ok(()),
+        }
+    }
+
+    /// Replaces `out` with the list the board's buffer holds now, between frames: the list
+    /// the next frame (the next `retro_run`) draws with [`ReadTiming::BeforeFrame`], the one
+    /// the frame that just ran drew with [`ReadTiming::AfterFrame`]. Labelling callers use
+    /// [`SpriteStream::before_frame`] and [`SpriteStream::after_frame`], which read at the
+    /// board's timing.
     pub fn read(&self, core: &mut Core, out: &mut Vec<Sprite>) -> Result<()> {
         out.clear();
         self.board

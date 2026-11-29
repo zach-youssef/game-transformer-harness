@@ -428,17 +428,20 @@ fn write_shard(
         };
 
     loop {
-        // The list the next frame draws, read before it runs (gth_sprites).
+        // The frame's list, read before it runs or after, at the board's timing (gth_sprites).
         let more = replayer.frame() < replayer.recording().inputs.len() as u64;
         if let Some(sprites) = sprites.as_mut().filter(|_| more) {
             sprites
-                .read(replayer.core_mut())
+                .before_frame(replayer.core_mut())
                 .map_err(|error| mismatch(replayer, error.to_string()))?;
         }
         let Some(input) = replayer.run_frame()? else {
             break;
         };
         if let Some(sprites) = sprites.as_mut() {
+            sprites
+                .after_frame(replayer.core_mut())
+                .map_err(|error| mismatch(replayer, error.to_string()))?;
             sprites.end_frame(&mut zip).map_err(io)?;
         }
         let action = space.action_of(input.buttons);
@@ -495,7 +498,7 @@ fn write_shard(
                 None => pipeline.render(frame, &mut chunk[at..]),
             })
             .map_err(|error| mismatch(replayer, error.to_string()))?;
-        // The owner plane of the step's last frame, whose list `sprites` read before it ran.
+        // The owner plane of the step's last frame, whose list `sprites` holds.
         if let Some(sprites) = sprites.as_ref().filter(|_| mask_codes.is_some()) {
             sprites
                 .stream
@@ -851,7 +854,7 @@ struct Observation {
 /// records in zstd chunks of [`SPRITE_CHUNK_FRAMES`] frames.
 struct Sprites {
     stream: SpriteStream,
-    /// The list read for the frame about to run.
+    /// The list of the frame about to run (read before it) or that just ran (read after it).
     list: Vec<Sprite>,
     offsets: Vec<u64>,
     records: u64,
@@ -877,11 +880,15 @@ impl Sprites {
         }
     }
 
-    fn read(&mut self, core: &mut gth_core::Core) -> gth_sprites::Result<()> {
-        self.stream.read(core, &mut self.list)
+    fn before_frame(&mut self, core: &mut gth_core::Core) -> gth_sprites::Result<()> {
+        self.stream.before_frame(core, &mut self.list)
     }
 
-    /// Appends the list read before the frame that just ran.
+    fn after_frame(&mut self, core: &mut gth_core::Core) -> gth_sprites::Result<()> {
+        self.stream.after_frame(core, &mut self.list)
+    }
+
+    /// Appends the list of the frame that just ran (read before or after it).
     fn end_frame<W: Write>(&mut self, zip: &mut ZipArchiveWriter<W>) -> io::Result<()> {
         for sprite in &self.list {
             sprite.encode(&mut self.chunk);

@@ -1,29 +1,48 @@
 //! The test core's marker list (docs/libretro.md, "Test core"): a count byte, then up to 9
 //! entries of x, y (i16), width, height (u8), little-endian. The core buffers it after each
-//! frame and draws it in the next, as Psikyo does, so the full path runs in CI.
+//! frame and draws it in the next, as Psikyo does, so the full path runs in CI. With
+//! `gth_testcore_sprites = "after"` the core exposes instead the list the last frame drew,
+//! under another name, which this decoder reads after the frame: the after-frame path runs in
+//! CI too.
 
 use gth_core::Core;
 
-use crate::{MaskArea, MaskCodes, Sprite, area, require_areas};
+use crate::{MaskArea, MaskCodes, ReadTiming, Sprite, area, require_areas};
 
 const SPRITES: &str = "gth_testcore sprites";
+/// The same layout: the list the last drawn frame drew (`gth_testcore_sprites = "after"`).
+const DRAWN: &str = "gth_testcore drawn sprites";
 const MAX: usize = 9;
 const ENTRY_SIZE: usize = 6;
 const SIZE: usize = 1 + MAX * ENTRY_SIZE;
 const OWNER: &str = "gth_testcore owner plane";
 
-struct Testcore;
+struct Testcore {
+    /// [`SPRITES`] or [`DRAWN`], whichever the core offers.
+    list: &'static str,
+    timing: ReadTiming,
+}
 
-/// The marker list, through the test core's named-area interface.
+/// The marker list, through the test core's named-area interface: the buffered list, read
+/// before the frame, or else the drawn one, read after it.
 pub(crate) fn bind(core: &mut Core) -> Result<Box<dyn crate::Board>, String> {
     require_areas(core)?;
-    area(core, SPRITES, SIZE)?;
-    Ok(Box::new(Testcore))
+    let (list, timing) = if core.area(SPRITES).is_some() {
+        (SPRITES, ReadTiming::BeforeFrame)
+    } else if core.area(DRAWN).is_some() {
+        (DRAWN, ReadTiming::AfterFrame)
+    } else {
+        return Err(format!(
+            "the core has neither area \"{SPRITES}\" nor \"{DRAWN}\""
+        ));
+    };
+    area(core, list, SIZE)?;
+    Ok(Box::new(Testcore { list, timing }))
 }
 
 impl crate::Board for Testcore {
     fn read(&self, core: &mut Core, out: &mut Vec<Sprite>) -> Result<(), String> {
-        let list = area(core, SPRITES, SIZE)?;
+        let list = area(core, self.list, SIZE)?;
         let count = usize::from(list[0]);
         if count > MAX {
             return Err(format!("{count} sprites, more than {MAX}"));
@@ -47,6 +66,10 @@ impl crate::Board for Testcore {
                 }),
         );
         Ok(())
+    }
+
+    fn timing(&self) -> ReadTiming {
+        self.timing
     }
 
     fn screen(&self) -> [u32; 2] {

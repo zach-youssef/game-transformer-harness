@@ -14,6 +14,8 @@ is docs/recording-format.md, "Sprite labels".
 
 ## Which list a read gives
 
+Read timing: `BeforeFrame`.
+
 At each vblank the driver draws buffer `nFrame ^ 1`, then `PsikyoSpriteBuffer` flips `nFrame`
 and fills buffer `nFrame` from sprite RAM. So between frames, buffer `nFrame ^ 1` (filled the
 frame before) is the list the next frame draws, which is what the decoder reads. The lists,

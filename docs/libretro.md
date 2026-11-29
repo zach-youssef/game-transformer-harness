@@ -141,7 +141,8 @@ cores in tests and CI: video, input, RAM, core options and savestates, with no R
   load), which savestates don't hold: like FBNeo's Toaplan drivers, which draw with the
   palette computed after the previous frame, the first frame after a load shows what the
   process ran before it (docs/games.md, `settle_frames`).
-- **Sprites**: with the `gth_testcore_sprites` core option `on` (default `off`, read at load),
+- **Sprites**: with the `gth_testcore_sprites` core option `on` (default `off`, read at load;
+  `after` below),
   the core registers the area interface (above, "Named areas") with two areas, `gth_testcore
   sprites` and `gth_testcore owner plane` (below), and keeps a buffered marker list: after
   each frame (and on load, reset and `unserialize`) it lists a 4x4 marker at the square's
@@ -156,7 +157,13 @@ cores in tests and CI: video, input, RAM, core options and savestates, with no R
   1 + its index in the list for a marker, which a later marker covers where they overlap
   (the square's marker and a lives marker do when the square is near the top left). A
   repeated frame (`gth_testcore_dupe`) leaves it as the frame it repeats drew it. With the
-  option `off` nothing changes.
+  option `after` the core draws the same, but offers `gth_testcore drawn sprites` in place of
+  `gth_testcore sprites`: the same layout, holding the list the last drawn frame drew, as a
+  board read after the frame does (docs/recording-format.md, "Sprite labels", read timing). It
+  isn't derived from the saved state, so after a load it holds whatever the process last
+  drew until the next frame draws, and a repeated frame leaves the list of the frame it
+  repeats. With the option `off` nothing
+  changes.
 - **Input**: port 0 joypad, queried per button (not with `RETRO_DEVICE_ID_JOYPAD_MASK`).
 - **Audio**: 800 silent stereo frames per `retro_run`, through the batch callback.
 - **RAM**: `RETRO_MEMORY_SYSTEM_RAM` is 256 bytes, also registered with `SET_MEMORY_MAPS` at

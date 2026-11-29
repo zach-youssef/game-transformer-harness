@@ -34,8 +34,12 @@ const STEP_KEY: &CStr = c"gth_testcore_step";
 const DUPE_KEY: &CStr = c"gth_testcore_dupe";
 const LAG_KEY: &CStr = c"gth_testcore_lag";
 const SPRITES_KEY: &CStr = c"gth_testcore_sprites";
-/// The sprite list's area name (`GTH_ENVIRONMENT_SET_AREA_INTERFACE`).
+/// The sprite list's area name (`GTH_ENVIRONMENT_SET_AREA_INTERFACE`) with
+/// `gth_testcore_sprites = "on"`: the list the next frame draws.
 const SPRITES_AREA: &CStr = c"gth_testcore sprites";
+/// The area name with `gth_testcore_sprites = "after"`: the list the last drawn frame drew,
+/// for a board read after the frame.
+const DRAWN_AREA: &CStr = c"gth_testcore drawn sprites";
 /// Markers in the sprite list: one for the square, then up to 8 for lives.
 const MAX_SPRITES: usize = 9;
 /// Bytes per sprite list entry: x, y (i16), width, height (u8); all little-endian.
@@ -113,12 +117,21 @@ struct Game {
     /// The low 7 bits of the previous frame's number, set after each frame (drawn or not) and
     /// 0 at load: state the core derives while running and its savestates don't hold.
     previous: u8,
-    /// Core option `gth_testcore_sprites`, read at load: keep and draw a buffered sprite list.
+    /// Core option `gth_testcore_sprites`, read at load: keep and draw a buffered sprite list
+    /// (`on` or `after`).
     sprites_on: bool,
+    /// `gth_testcore_sprites = "after"`: expose `drawn` (as [`DRAWN_AREA`]) instead of
+    /// `sprites`.
+    expose_drawn: bool,
     /// The sprite list the next frame draws, which `buffer_sprites` derives from the saved
     /// state (square position, lives) as hardware buffers sprite RAM at vblank. Boxed so the
     /// area handed to the host stays put until `retro_unload_game`.
     sprites: Box<[u8; SPRITES_SIZE]>,
+    /// The list the last drawn frame drew, copied from `sprites` as it draws them. Not
+    /// derived from the saved state: after a load it holds what the process last drew until
+    /// the next frame draws, and a repeated frame leaves the list of the frame it repeats.
+    /// Boxed, as `sprites` is.
+    drawn: Box<[u8; SPRITES_SIZE]>,
     /// Who drew each pixel of the last drawn frame (`OWNER_*`, or 1 + a marker's index),
     /// exposed with `sprites_on`; boxed, as the sprite list is, so the area stays put.
     owner: Box<[u16]>,
@@ -137,8 +150,10 @@ impl Game {
             dupe: options.dupe,
             lag: options.lag,
             previous: 0,
-            sprites_on: options.sprites,
+            sprites_on: options.sprites != SpriteList::Off,
+            expose_drawn: options.sprites == SpriteList::Drawn,
             sprites: Box::new([0; SPRITES_SIZE]),
+            drawn: Box::new([0; SPRITES_SIZE]),
             owner: vec![OWNER_BACKDROP; WIDTH * HEIGHT].into_boxed_slice(),
             pixels: vec![0; WIDTH * HEIGHT],
         };
@@ -247,6 +262,7 @@ impl Game {
                     self.owner[row * WIDTH + x..row * WIDTH + x + w].fill(1 + index as u16);
                 }
             }
+            *self.drawn = *self.sprites;
         }
     }
 
@@ -326,7 +342,17 @@ struct Options {
     step: i32,
     dupe: bool,
     lag: bool,
-    sprites: bool,
+    sprites: SpriteList,
+}
+
+/// `gth_testcore_sprites`: no sprite list, or which list the area interface exposes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpriteList {
+    Off,
+    /// `on`: the list the next frame draws ([`SPRITES_AREA`]).
+    Buffered,
+    /// `after`: the list the last drawn frame drew ([`DRAWN_AREA`]).
+    Drawn,
 }
 
 /// An option's value, or `None` if the host doesn't have it.
@@ -360,7 +386,11 @@ fn read_options() -> Options {
         unsafe { environment(RETRO_ENVIRONMENT_GET_CAN_DUPE, &mut can_dupe) } && can_dupe;
     let dupe = can_dupe && read_option(DUPE_KEY) == Some(b"on");
     let lag = read_option(LAG_KEY) == Some(b"on");
-    let sprites = read_option(SPRITES_KEY) == Some(b"on");
+    let sprites = match read_option(SPRITES_KEY) {
+        Some(b"on") => SpriteList::Buffered,
+        Some(b"after") => SpriteList::Drawn,
+        _ => SpriteList::Off,
+    };
     Options {
         step,
         dupe,
@@ -394,7 +424,9 @@ pub unsafe extern "C" fn retro_set_environment(callback: retro_environment_t) {
         },
         retro_variable {
             key: SPRITES_KEY.as_ptr(),
-            value: c"Draw a buffered sprite list and expose it as a named area; off|on".as_ptr(),
+            value: c"Draw a buffered sprite list and expose it as a named area: the list the next \
+                     frame draws (on) or the one the last frame drew (after); off|on|after"
+                .as_ptr(),
         },
         retro_variable {
             key: std::ptr::null(),
@@ -613,7 +645,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const retro_game_info) -> bool {
     let mut new_game = Game::new(seed, options);
     let ram = new_game.ram.as_mut_ptr();
     *lock(&GAME) = Some(new_game);
-    if options.sprites {
+    if options.sprites != SpriteList::Off {
         let mut interface = gth_area_interface {
             version: GTH_AREA_INTERFACE_VERSION,
             get_area: Some(get_area),
@@ -641,8 +673,8 @@ pub unsafe extern "C" fn retro_load_game(game: *const retro_game_info) -> bool {
     true
 }
 
-/// The harness's named-area lookup: [`SPRITES_AREA`] and [`OWNER_AREA`], while a game is
-/// loaded.
+/// The harness's named-area lookup: [`SPRITES_AREA`] (or [`DRAWN_AREA`], with
+/// `gth_testcore_sprites = "after"`) and [`OWNER_AREA`], while a game is loaded.
 ///
 /// # Safety
 /// `name` is a C string and `data`, `size` are writable, as gth-libretro-sys documents.
@@ -660,8 +692,10 @@ unsafe extern "C" fn get_area(
     let Some(game) = guard.as_ref() else {
         return false;
     };
-    let (ptr, len): (*const c_void, usize) = if name == SPRITES_AREA {
+    let (ptr, len): (*const c_void, usize) = if name == SPRITES_AREA && !game.expose_drawn {
         (game.sprites.as_ptr().cast(), SPRITES_SIZE)
+    } else if name == DRAWN_AREA && game.expose_drawn {
+        (game.drawn.as_ptr().cast(), SPRITES_SIZE)
     } else if name == OWNER_AREA {
         (game.owner.as_ptr().cast(), size_of_val(&*game.owner))
     } else {

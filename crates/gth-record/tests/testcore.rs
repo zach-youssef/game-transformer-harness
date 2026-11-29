@@ -1282,6 +1282,86 @@ fn a_shard_holds_each_sample_s_owner_plane() {
     );
 }
 
+/// A board read after the frame ([`gth_sprites::ReadTiming::AfterFrame`]: the test core with
+/// `gth_testcore_sprites = "after"`, which exposes the list the last frame drew) labels each
+/// frame with its own list: the shard's lists and owner planes are those of the same play
+/// with the list read before the frame ("on"), byte for byte. Read at the wrong timing, every
+/// frame would get its neighbour's list, which a direct replay shows differs.
+#[test]
+fn an_after_frame_board_labels_each_frame_with_its_own_list() {
+    use gth_sprites::ReadTiming;
+    let _serial = serial();
+    let dir = TempDir::new();
+    let content = content(&dir.0);
+    let mut after = sprite_game();
+    after
+        .core_options
+        .insert("gth_testcore_sprites".into(), "after".into());
+    let options = gth_record::ShardOptions {
+        chunk_samples: NonZeroU32::new(16).unwrap(),
+        sprite_masks: true,
+        ..sprite_options(gth_record::Steps::Every(NonZeroU32::new(3).unwrap()))
+    };
+    let mut shards = Vec::new();
+    for (name, game) in [("before", sprite_game()), ("after", after.clone())] {
+        let rec_dir = dir.0.join(name);
+        std::fs::create_dir(&rec_dir).unwrap();
+        let (path, _) = record_game(&game, &rec_dir, 400, 60, &mut Rng(5));
+        let out = dir.0.join(format!("{name}.npz"));
+        let mut replayer = replay_game(&game, &path, &content).unwrap();
+        gth_record::export(&mut replayer, &options, &mut gth_record::KeepAll, &out).unwrap();
+        drop(replayer);
+        shards.push((path, shard_members(&out)));
+    }
+    let (before, after_members) = (&shards[0].1, &shards[1].1);
+    let sprite_members: Vec<&String> = before
+        .keys()
+        .filter(|name| name.starts_with("sprite"))
+        .collect();
+    assert!(sprite_members.len() >= 3, "{sprite_members:?}");
+    for name in sprite_members {
+        assert!(after_members[name] == before[name], "{name} differs");
+    }
+
+    // The direct replay: the after-frame stream binds with its timing, and its list after
+    // frame f is the before-frame list of f, not of f + 1 (which the square's moves change).
+    let recording = Recording::open(&shards[1].0).unwrap();
+    let mut core = load(&after, &content);
+    core.unserialize(&recording.start_state).unwrap();
+    let stream =
+        gth_sprites::SpriteStream::bind(gth_config::SpriteHw::Testcore, &mut core).unwrap();
+    assert_eq!(stream.timing(), ReadTiming::AfterFrame);
+    let mut lists = Vec::new();
+    for input in &recording.inputs {
+        let mut list = Vec::new();
+        stream.before_frame(&mut core, &mut list).unwrap();
+        assert!(
+            list.is_empty(),
+            "before_frame reads nothing for an after-frame board"
+        );
+        core.run_frames(1, input.buttons);
+        stream.after_frame(&mut core, &mut list).unwrap();
+        lists.push(list);
+    }
+    drop(core);
+    let mut records = Vec::new();
+    lists
+        .iter()
+        .flatten()
+        .for_each(|sprite| sprite.encode(&mut records));
+    let first_chunk = gth_record::decode_sprites(
+        &after_members[&gth_record::sprite_chunk_name(0)],
+        lists.iter().map(Vec::len).sum(),
+        &dir.0,
+    )
+    .unwrap();
+    assert_eq!(first_chunk, records);
+    assert!(
+        lists.windows(2).any(|w| w[0] != w[1]),
+        "the lists change, so a one-frame shift would show"
+    );
+}
+
 /// Records `frames` frames from the reset script's end, A (the test core's scoring button)
 /// held on every frame for which `hold` is true, one frame per step as gth-play records.
 fn record_holding(dir: &Path, frames: u64, hold: impl Fn(u64) -> bool) -> PathBuf {

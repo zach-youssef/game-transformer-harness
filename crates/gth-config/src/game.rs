@@ -57,7 +57,8 @@ pub struct GameConfig {
 pub enum SpriteHw {
     /// Psikyo's 68EC020 boards (Gunbird, Strikers 1945) on our FBNeo fork.
     Psikyo,
-    /// The test core's marker list (`gth_testcore_sprites = "on"`).
+    /// The test core's marker list (`gth_testcore_sprites = "on"`, or `"after"` to read it
+    /// after the frame).
     Testcore,
     /// Toaplan 1 (FBNeo `d_toaplan1.cpp`). Decoder not written: binding fails.
     Toaplan1,
