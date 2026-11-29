@@ -1,7 +1,7 @@
 """Shared fixtures: the test core (docs/libretro.md, "Loading the test core in tests"), the
 `rom` lookup every ROM test uses (docs/roms.md), the `core` lookup of tests that run a real
-core (docs/testing.md, "ROM tests"), the replay and savestate checks the FBNeo ROM tests share
-and the test core's game files."""
+core (docs/testing.md, "ROM tests"), the replay and savestate checks the FBNeo ROM tests share,
+the sprite boards' coverage check and the test core's game files."""
 
 import json
 import os
@@ -19,6 +19,7 @@ import pytest
 from gtharness import _native, bench, cores
 from gtharness.env import GAMES_DIR, RetroEnv, core_library
 from gtharness.record import Record
+from gtharness.shards import SPRITE_VISIBLE, Shard
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
@@ -279,6 +280,88 @@ def play_replays(rom, core, tmp_path: Path) -> Callable[[str], None]:
         assert result["replayed"] == result["frames"]
 
     return check
+
+
+class SpriteCoverage:
+    """The sprite boards' coverage check (docs/recording-format.md, "Sprite labels"): the
+    pixels sprites drew in each sample's frame must lie in the visible boxes of the frame's
+    sprite list. A board read at the wrong timing labels each frame with its neighbour's list
+    (a read after frame f is the one before frame f + 1), so `score` also scores the lists one
+    frame either way: shift +1 is what a board read after the frame would label a
+    before-frame board's frame with, and shift -1 the converse. The right timing covers best.
+
+    The sprite pixels come from the board's owner plane (`from_plane`) or from the frame drawn
+    with and without sprites (`from_pair`). Frames and planes must be native: the shard
+    exported with ``crop=None``, ``orientation=0`` and ``obs_size`` the board's screen."""
+
+    @staticmethod
+    def from_plane(planes: np.ndarray, codes: dict) -> np.ndarray:
+        """``bool[..., height, width]``: where a sprite drew last in owner planes ``planes``
+        (`Shard.sprite_masks`): a code from ``first_sprite`` on that isn't a layer's."""
+        layers = [int(code) for code in codes["layers"].values()]
+        return (
+            (planes >= int(codes["first_sprite"]))
+            & (planes != int(codes["backdrop"]))
+            & ~np.isin(planes, layers)
+        )
+
+    @staticmethod
+    def from_pair(with_sprites: np.ndarray, without: np.ndarray) -> np.ndarray:
+        """``bool[..., height, width]``: where ``[..., height, width, 3]`` frames drawn with
+        sprites differ in any channel from the same frames drawn without them."""
+        return (with_sprites != without).any(-1)
+
+    @staticmethod
+    def boxes(sprites: np.ndarray, shape: tuple[int, int]) -> np.ndarray:
+        """``bool[height, width]``: the union of the list's visible boxes, clipped to the
+        screen."""
+        mask = np.zeros(shape, bool)
+        for sprite in sprites:
+            if sprite["flags"] & SPRITE_VISIBLE:
+                x, y = int(sprite["x"]), int(sprite["y"])
+                w, h = int(sprite["width"]), int(sprite["height"])
+                mask[max(y, 0) : max(y + h, 0), max(x, 0) : max(x + w, 0)] = True
+        return mask
+
+    def score(
+        self, shard: Shard, pixels: np.ndarray, shifts: tuple[int, ...] = (-1, 0, 1)
+    ) -> dict[int, float]:
+        """``{shift: coverage}``: the fraction of the sprite pixels ``pixels[i]`` of every
+        sample ``i`` inside the boxes of frame index ``episode_frame[i] - 1 + shift`` (shift
+        0: the sample's own list, `Shard.sample_sprites`). Samples whose shifted frames fall
+        outside the shard are left out of every shift, so the scores compare like with like."""
+        width, height = shard.sprite_screen
+        assert pixels.shape == (len(shard), height, width), "native frames, one per sample"
+        records = np.concatenate([shard.sprite_chunk(c) for c in range(shard.sprite_chunks)])
+        offsets = shard.sprite_offsets.astype(np.int64)
+        frames = len(offsets) - 1
+        cache: dict[int, np.ndarray] = {}
+
+        def boxes(frame: int) -> np.ndarray:
+            if frame not in cache:
+                cache[frame] = self.boxes(
+                    records[offsets[frame] : offsets[frame + 1]], (height, width)
+                )
+            return cache[frame]
+
+        inside = dict.fromkeys(shifts, 0)
+        total = 0
+        for i, shown in enumerate(shard.episode_frame.astype(np.int64) - 1):
+            if not all(0 <= shown + shift < frames for shift in shifts):
+                continue
+            total += int(pixels[i].sum())
+            for shift in shifts:
+                inside[shift] += int((pixels[i] & boxes(int(shown) + shift)).sum())
+            for frame in [f for f in cache if f < shown + min(shifts)]:
+                del cache[frame]
+        assert total > 0, "no sprite pixels to check"
+        return {shift: inside[shift] / total for shift in shifts}
+
+
+@pytest.fixture
+def sprite_coverage() -> SpriteCoverage:
+    """The sprite boards' coverage check: see `SpriteCoverage`."""
+    return SpriteCoverage()
 
 
 # games/testcore/game.toml's files: not ROMs, so tests write them.

@@ -23,7 +23,8 @@ it (docs/games.md, "Settle frames").
 Their sprite-list labels (docs/recording-format.md, "Sprite labels") are checked against the
 drawn frames, frame-exactly, and `gth capture`'s scripts (docs/recording-format.md, "Scripted
 captures") export with them. Both games' owner planes (docs/recording-format.md, "Sprite
-masks") are checked against the frames' colours, the palette and the sprites' boxes.
+masks") are checked against the frames' colours, the palette and the sprites' boxes, and
+Gunbird's against its lists' boxes at both read timings (conftest.py's `SpriteCoverage`).
 
 Skips without the ROM or the pinned core, as on CI (docs/testing.md); an FBNeo build without
 the fork's commits isn't the pinned one, so it skips too."""
@@ -435,3 +436,62 @@ def test_owner_planes_recolour_the_frames(game_id, rom, core, tmp_path):
     assert sprite == 1.0, counts
     assert layer == 1.0 and backdrop == 1.0, counts
     assert control < {"gunbird": 0.3, "s1945": 0.6}[game_id], counts
+
+
+COVERAGE_FRAMES = 2400
+
+
+def test_the_coverage_check_tells_gunbird_s_read_timing(rom, core, tmp_path, sprite_coverage):
+    """The sprite boards' coverage check (conftest.py's `SpriteCoverage`, docs/recording-
+    format.md, "Sprite labels") on a random-play capture's owner planes: every pixel a sprite
+    drew lies in the boxes of the sample's own list (Psikyo is read before the frame), and the
+    list an after-frame read would give (shift +1) covers less, as does the one a
+    frame earlier."""
+    content = rom("gunbird")
+    path = core("gunbird")
+    data = path.parent.parent
+    recording = capture(
+        "gunbird",
+        data,
+        tmp_path / "rec",
+        script="random-play",
+        frames=COVERAGE_FRAMES,
+        frameskip=1,
+        seed=0,
+        license="CC0-1.0",
+        checks_every=60,
+        rom_dir=content.parent,
+        core_path=path,
+    )
+    options = ShardOptions(
+        obs_size=OBS,
+        crop=None,
+        orientation=0,
+        frameskip=1,
+        filter="all",
+        chunk_samples=256,
+        interpolation="area",
+        maxpool=False,
+        grayscale=False,
+        sprites=True,
+        sprite_masks=True,
+    )
+    (result,) = export_shards(
+        [recording], tmp_path / "shards", data, options, jobs=1, rom_dir=content.parent,
+        core_path=path,
+    )  # fmt: skip
+    assert result.error is None, result.error
+    with Shard(result.shard) as shard:
+        codes = shard.sprite_mask_codes
+        pixels = np.concatenate(
+            [
+                sprite_coverage.from_plane(shard.sprite_masks(c), codes)
+                for c in range(shard.frame_chunks)
+            ]
+        )
+        score = sprite_coverage.score(shard, pixels)
+    # Measured at the pin: 1.0 at shift 0, 0.9836 at -1 and 0.9843 at +1. Psikyo's sprites
+    # move a pixel or two a frame and overlap, so a neighbour's boxes cover most of a frame's
+    # sprite pixels: the right timing is the one that covers them all.
+    assert score[0] == 1.0, score
+    assert max(score[-1], score[1]) < 0.995, score

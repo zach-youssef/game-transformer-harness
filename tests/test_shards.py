@@ -2,6 +2,7 @@
 with `export_shards` and read back with `Shard` and `batches` give the environment's own
 observations, each with the action the env was given next."""
 
+import dataclasses
 import json
 import zipfile
 from pathlib import Path
@@ -357,17 +358,17 @@ def test_gth_export_shards(
         main(args[: args.index("--filter")])  # The filter is required.
 
 
-def sprite_games(tmp_path: Path) -> Path:
-    """A games directory whose testcore game has the test core's sprite list on (docs/
-    libretro.md, "Test core")."""
+def sprite_games(tmp_path: Path, mode: str = "on") -> Path:
+    """A games directory whose testcore game has the test core's sprite list ``mode``: "on",
+    read before the frame, or "after", read after it (docs/libretro.md, "Test core")."""
     text = (GAMES_DIR / "testcore" / "game.toml").read_text(encoding="utf-8")
     text = text.replace("\n[content]", 'sprite_hw = "testcore"\n\n[content]', 1)
-    text += 'gth_testcore_sprites = "on"\n'
-    game = tmp_path / "games" / "testcore" / "game.toml"
+    text += f'gth_testcore_sprites = "{mode}"\n'
+    game = tmp_path / f"games-{mode}" / "testcore" / "game.toml"
     game.parent.mkdir(parents=True)
     game.write_text(text, encoding="utf-8")
     assert GameConfig.load(game).sprite_hw == "testcore"
-    return tmp_path / "games"
+    return game.parent.parent
 
 
 def test_a_shard_holds_every_frame_s_sprite_list(
@@ -421,6 +422,53 @@ def test_a_shard_holds_every_frame_s_sprite_list(
             core_path=testcore_path,
         )
     assert not (tmp_path / "none").exists()
+
+
+def test_sprite_labels_cover_the_sprites_at_either_read_timing(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path, sprite_coverage
+):
+    """The coverage check (conftest.py's `SpriteCoverage`) on the test core, whose list is
+    read before the frame ("on") or after it ("after"): the markers' pixels, from the owner
+    plane and from the frames with and without them (the same play with the option off),
+    lie in the boxes of the sample's own list, and the lists one frame either way, which a
+    board read at the wrong timing would give, cover less."""
+    native = options(
+        obs_size=(240, 320), crop=None, orientation=0, chunk_samples=64, frameskip="recorded"
+    )
+    (plain_rec,), *_ = play(testcore_path, testcore_data, tmp_path / "plain", 1, 0, frameskip=1)
+    (plain,) = export_shards(
+        [plain_rec], tmp_path / "s-plain", testcore_data, native, jobs=1, core_path=testcore_path
+    )
+    assert plain.error is None, plain.error
+    with Shard(plain.shard) as shard:
+        without = np.concatenate([shard.frames(c) for c in range(shard.frame_chunks)])
+    scores = {}
+    for mode in ("on", "after"):
+        games = sprite_games(tmp_path, mode)
+        (rec,), *_ = play(testcore_path, testcore_data, tmp_path / mode, 1, 0, games, frameskip=1)
+        (result,) = export_shards(
+            [rec],
+            tmp_path / f"s-{mode}",
+            testcore_data,
+            dataclasses.replace(native, sprites=True, sprite_masks=True),
+            jobs=1,
+            core_path=testcore_path,
+        )
+        assert result.error is None, result.error
+        with Shard(result.shard) as shard:
+            frames = np.concatenate([shard.frames(c) for c in range(shard.frame_chunks)])
+            planes = np.concatenate([shard.sprite_masks(c) for c in range(shard.frame_chunks)])
+            pair = sprite_coverage.from_pair(frames, without)
+            plane = sprite_coverage.from_plane(planes, shard.sprite_mask_codes)
+            # The markers are all the option changes, drawn on top: the pair's pixels are the
+            # plane's, less where a marker's magenta matches what it covers (never here).
+            np.testing.assert_array_equal(pair, plane)
+            scores[mode] = sprite_coverage.score(shard, plane)
+    for mode, score in scores.items():
+        assert score[0] == 1.0, (mode, scores)
+        assert max(score[-1], score[1]) < 0.9, (mode, scores)
+    # The two timings label the same play alike.
+    assert scores["on"] == scores["after"], scores
 
 
 def test_a_shard_holds_each_sample_s_owner_plane(

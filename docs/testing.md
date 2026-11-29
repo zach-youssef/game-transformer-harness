@@ -18,7 +18,8 @@ Shared pytest fixtures are in `tests/conftest.py`: `testcore_path` (the built te
 and `core` (below), `testcore_data` (the files `games/testcore/game.toml` names, written to a
 temporary directory), `zstd_raw_frame` (bytes as a zstd frame, for rewriting a recording's
 files), `rlu_file` (a synthetic RL Unplugged Atari file: TFRecord, `tf.train.Example`
-episodes and gray PNGs, written in plain Python), and the checks the FBNeo ROM tests share: `replay_and_cold_load` (a recording replays
+episodes and gray PNGs, written in plain Python), `sprite_coverage` (the sprite boards' coverage
+check, docs/recording-format.md, "Sprite labels"), and the checks the FBNeo ROM tests share: `replay_and_cold_load` (a recording replays
 in a fresh process and a savestate loads alike whatever the process ran before, in the fresh
 process `tests/fresh_load.py` runs too) and `play_replays` (the benchmark's determinism check
 on a game). pytest imports test files with `--import-mode=importlib`, so tests can't import

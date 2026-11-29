@@ -352,10 +352,20 @@ measures it.
 The exporter calls `SpriteStream::before_frame` before each frame and `after_frame` after it,
 and each reads only at the board's timing, so frame index i holds frame i + 1's own list
 either way. A read after frame f is the same read as one before frame f + 1, so a board read
-at the wrong timing labels every frame with its neighbour's list: a box is one frame off, which
-a coverage check catches. It reads around every frame, so the lists don't depend on
-`frameskip` or the filter: `sprite_offsets` lines up with the per-frame arrays, and a later
-per-frame (or per-sample) field, such as audio, sits beside it without touching it.
+at the wrong timing labels every frame with its neighbour's list: a box is one frame off. It
+reads around every frame, so the lists don't depend on `frameskip` or the filter:
+`sprite_offsets` lines up with the per-frame arrays, and a later per-frame (or per-sample)
+field, such as audio, sits beside it without touching it.
+
+The **coverage check** (`tests/conftest.py`'s `sprite_coverage` fixture) proves a board's
+decoder and timing on its ROMs: every pixel a sprite drew in a sample's frame must lie in the
+visible boxes of the sample's own list. The sprite pixels come from the board's owner plane
+(`from_plane`), or, for a board without one, from the frame drawn with and without sprites
+(`from_pair`, such as a core option or layer toggle that hides them). It also scores the lists
+one frame either way, which are what the other timing would give (shift +1: an after-frame
+read of a before-frame board; -1: the converse), and the board's own timing must cover
+best. A decoder's ROM test runs it on a native export (`crop=None`, `orientation=0`,
+`obs_size` the board's screen); the boards' docs record the scores.
 
 Members:
 

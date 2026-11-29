@@ -56,4 +56,8 @@ eye takes for an object, not no pixel, so the two aren't interchangeable.
 ## Tests
 
 `tests/test_psikyo.py` checks both games' lists against the drawn frames, frame-exactly, and
-their owner planes against the frames' colours, the palette and the sprites' boxes.
+their owner planes against the frames' colours, the palette and the sprites' boxes. Its
+coverage test runs the coverage check (docs/recording-format.md, "Sprite labels") on Gunbird's
+owner planes: every sprite pixel of a 2,400-frame random-play capture lies in its own list's
+boxes, while the list an after-frame read would give covers 98.4% (a frame earlier, 98.4%).
+Psikyo's sprites move little in a frame, so the margin is small but exact.
