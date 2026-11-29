@@ -6,11 +6,13 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 
-# Native libraries: built extension modules and libretro core binaries
+# Native libraries: built extension modules and libretro core binaries, and the
+# debug symbols (.pdb) MSVC builds write beside a Windows DLL
 *.so
 *.pyd
 *.dylib
 *.dll
+*.pdb
 
 # User-supplied content is never committed (docs/roms.md). The directories are
 # anchored at the repo root so that source modules with the same names stay tracked.
