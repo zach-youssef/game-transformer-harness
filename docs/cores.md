@@ -274,8 +274,9 @@ workflow or its setup action, and on manual dispatch:
 1. `plan`: `gth cores plan` prints the release tag and each core's source. The tag is
    `cores-` and 16 hex digits of a SHA-256 over every core's name, repository and commit, so
    writing the hashes into the lock keeps it.
-2. `build`: every core on macos-latest (arm64), ubuntu-latest and windows-latest, each
-   uploaded as the workflow artifact `core-<target>-<name>`.
+2. `build`: every core on macos-latest (arm64), ubuntu-24.04 and windows-latest, each
+   uploaded as the workflow artifact `core-<target>-<name>`. Each Linux build also runs
+   `scripts/check-glibc.sh`, which fails when it needs a glibc newer than the floor (below).
 3. `check`: per platform, `gth cores check` loads each build without a game and checks its
    `library_version`.
 4. `stage`: `gth cores release` lays out the builds under their asset names with
@@ -295,6 +296,23 @@ log can't), then commit it to main, replacing the repo's (only the `artifacts` t
 change): the lock then pins those builds, and `fetch` works. The hashes are trusted on first
 use, from that run. The repository's immutable releases setting stops assets from changing
 after publication.
+
+## Linux builds
+
+A Linux core needs at least the glibc of the image that built it, so the `unix` build runs on
+a pinned image, never `ubuntu-latest` (26.04's glibc 2.43 made fbneo fail to load on 24.04).
+It is ubuntu-24.04 (glibc 2.39, libstdc++ GLIBCXX_3.4.33), so the **glibc floor is 2.39**: the
+cores load on any distribution at least that new. ubuntu-22.04 (glibc 2.35) would lower the
+floor, but no build has tried it.
+
+- The `GLIBC_FLOOR` in the workflow and the image move together.
+- `scripts/check-glibc.sh <glibc floor> <GLIBCXX floor> <core.so>...` runs in the `build` job
+  before the upload. It lists each core's undefined symbols with `objdump -T` and fails on a
+  `GLIBC_` or `GLIBCXX_` version above its floor, and also on a missing file, a missing or
+  failing objdump, or a library with no `GLIBC_` symbols (`scripts/test-check-glibc.sh`
+  tests each in CI). It doesn't see other `NEEDED` libraries.
+- The `check` job loads the Linux builds on ubuntu-24.04, the floor image, so a load there
+  catches what the script doesn't.
 
 ## Bumping a pin
 

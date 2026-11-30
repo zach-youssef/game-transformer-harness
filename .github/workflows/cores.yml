@@ -10,12 +10,20 @@ on:
     paths:
       - cores.lock
       - scripts/build-core.sh
+      - scripts/check-glibc.sh
+      - scripts/test-check-glibc.sh
       - .github/workflows/cores.yml
       - .github/actions/harness/**
   workflow_dispatch:
 
 permissions:
   contents: read
+
+env:
+  # The Linux floors (docs/cores.md, "Linux builds"): the glibc and libstdc++ (GLIBCXX) of the
+  # image the matrices below pin as ubuntu-24.04.
+  GLIBC_FLOOR: '2.39'
+  GLIBCXX_FLOOR: '3.4.33'
 
 concurrency:
   group: cores-${{ github.ref }}
@@ -62,7 +70,7 @@ jobs:
             os: macos-latest  # Apple silicon
             target: aarch64-apple-darwin
           - platform: unix
-            os: ubuntu-latest
+            os: ubuntu-24.04  # the glibc floor (docs/cores.md): never ubuntu-latest
             target: x86_64-unknown-linux-gnu
           - platform: win
             os: windows-latest
@@ -94,6 +102,10 @@ jobs:
         shell: bash
         run: scripts/build-core.sh "$NAME" "$REPO" "$COMMIT" "$PLATFORM" build
 
+      # Linux cores must not need more than the floors (docs/cores.md).
+      - if: matrix.platform == 'unix'
+        run: scripts/check-glibc.sh "$GLIBC_FLOOR" "$GLIBCXX_FLOOR" build/"$NAME"_libretro.*
+
       - uses: actions/upload-artifact@v7
         with:
           name: core-${{ matrix.target }}-${{ matrix.core.name }}
@@ -112,7 +124,7 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
-          - os: ubuntu-latest
+          - os: ubuntu-24.04  # the floor image, so the load catches what check-glibc.sh doesn't
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc

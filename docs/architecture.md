@@ -173,7 +173,8 @@ crates/            Rust workspace members (gth-*)
 python/gtharness/  Python package; maturin builds _native into it
 games/             one directory per game with its game.toml (docs/games.md)
 tests/             Python tests (pytest); Rust tests live in their crates
-scripts/           build-core.sh, the cores workflow's build recipe; ale_parity.py, the ALE
+scripts/           build-core.sh, the cores workflow's build recipe; check-glibc.sh, the Linux
+                   cores' glibc floor check (docs/cores.md); ale_parity.py, the ALE
                    core against ale-py (docs/cores.md); fetch-dqn-replay.sh, a DQN-Replay
                    checkpoint within a download budget (docs/recording-format.md)
 cores.lock         the pinned core builds (docs/cores.md)

@@ -51,6 +51,10 @@ jobs:
       - name: Python env (uv.lock)
         run: uv sync --locked
 
+      - name: check-glibc.sh
+        if: runner.os != 'Windows'
+        run: scripts/test-check-glibc.sh
+
       - name: cargo fmt
         run: cargo fmt --all --check
 
