@@ -187,7 +187,9 @@ upstream. Anything else (a build flag, a Makefile quirk) is a `case` in the buil
   frame- and RAM-identical (checked on Gunhed and Lightening Force for 3000 frames of random
   input and 1500 after a load, in fresh processes). Genesis Plus GX's states also hold
   host pointers, so two processes' states of the same frame differ in those words, with the
-  upstream build too. `libretro/libretro.c` in Genesis Plus GX has CRLF line endings (as
+  upstream build too. Recordings made with the upstream builds no longer replay, since the
+  replayer checks `library_version` (docs/recording-format.md): re-record them, as the
+  emulation is the same. `libretro/libretro.c` in Genesis Plus GX has CRLF line endings (as
   FBNeo's files, above).
 - ALE's fork (`zach-youssef/Arcade-Learning-Environment`, branch `ale-core`) adds the libretro
   core ALE doesn't have (`libretro/ale_libretro.cpp`; its README describes the core): one
