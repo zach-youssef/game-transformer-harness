@@ -15,9 +15,14 @@ use crate::{Result, invalid};
 const HEADER: &str = "# Pinned libretro core builds. docs/cores.md says how to bump a pin.\n\n";
 
 /// The whole lock file: one `[cores.<name>]` table per core.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoresLock {
+    /// The Linux build environment, `<runner image>/glibc-<floor>` (e.g.
+    /// `ubuntu-24.04/glibc-2.39`; docs/cores.md, "Linux builds"). It is part of the release
+    /// tag, so changing the image publishes a fresh release. The cores workflow fails when the
+    /// image or glibc floor it uses differs from this.
+    pub build: String,
     #[serde(default)]
     pub cores: BTreeMap<String, CoreLock>,
 }
@@ -40,6 +45,9 @@ impl CoresLock {
     pub fn parse(text: &str, what: &str) -> Result<CoresLock> {
         let lock: CoresLock =
             toml::from_str(text).map_err(|error| invalid(what, error.to_string()))?;
+        if lock.build.trim().is_empty() {
+            return Err(invalid(what, "build is empty".to_owned()));
+        }
         for (name, core) in &lock.cores {
             let is_hex = |s: &str, n: usize| {
                 s.len() == n && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
@@ -87,10 +95,12 @@ impl CoresLock {
     }
 
     /// The tag of the GitHub release with this lock's builds: `cores-` and 16 hex digits of a
-    /// SHA-256 over each core's name, repository and commit. The versions and artifact hashes
-    /// are left out, so writing them into the lock after the release keeps its tag.
+    /// SHA-256 over the `build` environment and each core's name, repository and commit. The
+    /// versions and artifact hashes are left out, so writing them into the lock after the
+    /// release keeps its tag.
     pub fn release_tag(&self) -> String {
         let mut hasher = Sha256::new();
+        hasher.update(format!("build\n{}\n", self.build));
         for (name, core) in &self.cores {
             hasher.update(format!("{name}\n{}\n{}\n", core.repo, core.commit));
         }
@@ -178,6 +188,8 @@ mod tests {
     use super::*;
 
     const LOCK: &str = r#"
+build = "ubuntu-24.04/glibc-2.39"
+
 [cores.fbneo]
 repo = "https://github.com/libretro/FBNeo"
 commit = "0123456789abcdef0123456789abcdef01234567"
@@ -193,7 +205,18 @@ x86_64-pc-windows-msvc = "111111111111111111111111111111111111111111111111111111
         let lock = CoresLock::parse(LOCK, "cores.lock").unwrap();
         assert_eq!(lock.cores["fbneo"].artifacts.len(), 2);
         assert_eq!(CoresLock::parse(&lock.to_toml(), "again").unwrap(), lock);
-        assert_eq!(CoresLock::parse("", "empty").unwrap(), CoresLock::default());
+    }
+
+    #[test]
+    fn build_is_required() {
+        let without = LOCK.replace("build = \"ubuntu-24.04/glibc-2.39\"\n", "");
+        let error = CoresLock::parse(&without, "x").unwrap_err().to_string();
+        assert!(error.contains("build"), "{error}");
+        let error = CoresLock::parse("", "empty").unwrap_err().to_string();
+        assert!(error.contains("build"), "{error}");
+        let blank = LOCK.replace("ubuntu-24.04/glibc-2.39", " ");
+        let error = CoresLock::parse(&blank, "x").unwrap_err().to_string();
+        assert!(error.contains("build is empty"), "{error}");
     }
 
     #[test]
@@ -213,7 +236,7 @@ x86_64-pc-windows-msvc = "111111111111111111111111111111111111111111111111111111
     }
 
     #[test]
-    fn release_tag_covers_the_sources_only() {
+    fn release_tag_covers_the_build_and_the_sources() {
         let lock = CoresLock::parse(LOCK, "cores.lock").unwrap();
         let tag = lock.release_tag();
         assert!(tag.starts_with("cores-") && tag.len() == 22, "{tag}");
@@ -228,6 +251,8 @@ x86_64-pc-windows-msvc = "111111111111111111111111111111111111111111111111111111
         );
         let bumped = CoresLock::parse(&LOCK.replace("01234567\"", "89abcdef\""), "x").unwrap();
         assert_ne!(bumped.release_tag(), tag, "a new commit does");
+        let rebuilt = CoresLock::parse(&LOCK.replace("ubuntu-24.04", "ubuntu-22.04"), "x").unwrap();
+        assert_ne!(rebuilt.release_tag(), tag, "a new build environment does");
         let renamed = CoresLock::parse(&LOCK.replace("cores.fbneo", "cores.fbn"), "x").unwrap();
         assert_ne!(renamed.release_tag(), tag);
     }

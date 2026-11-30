@@ -34,6 +34,12 @@ impl CoresLock {
         self.lock.to_toml()
     }
 
+    /// The Linux build environment the lock pins (`build`).
+    #[getter]
+    fn build(&self) -> String {
+        self.lock.build.clone()
+    }
+
     /// The core names, sorted.
     #[getter]
     fn names(&self) -> Vec<String> {

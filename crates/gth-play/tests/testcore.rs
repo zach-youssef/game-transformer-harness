@@ -226,7 +226,8 @@ fn session_hotkeys_keep_recordings_whole() {
 /// `<dir>/cores.lock`.
 fn write_lock(dir: &Path, core: &Path) -> PathBuf {
     let unfilled = CoresLock::parse(
-        "[cores.gth_testcore]\n\
+        "build = \"test\"\n\
+         [cores.gth_testcore]\n\
          repo = \"https://example.invalid/gth-testcore\"\n\
          commit = \"0123456789abcdef0123456789abcdef01234567\"\n\
          library_version = \"test\"\n\

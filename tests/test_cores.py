@@ -20,6 +20,8 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 def lock_text(version: str, artifacts: dict[str, str] | None = None) -> str:
     lines = [
+        'build = "test/glibc-0"',
+        "",
         f"[cores.{NAME}]",
         'repo = "https://example.invalid/gth-testcore"',
         f'commit = "{COMMIT}"',
@@ -171,6 +173,7 @@ def test_plan_prints_json(tmp_path: Path, version: str, capsys: pytest.CaptureFi
         }
     ]
     assert plan["tag"].startswith("cores-")
+    assert plan["build"] == "test/glibc-0"
 
 
 def test_a_broken_lock_is_a_config_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]):

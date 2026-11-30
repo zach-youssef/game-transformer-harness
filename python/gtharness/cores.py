@@ -33,9 +33,10 @@ Report = Callable[[str], None]
 
 
 def plan(lock: _native.CoresLock) -> dict[str, Any]:
-    """What the cores workflow builds: the release tag and each core's source."""
+    """What the cores workflow builds: the release tag, the Linux build environment the lock
+    pins (``build``) and each core's source."""
     cores = [{"name": name, **lock.core(name)} for name in lock.names]
-    return {"tag": lock.release_tag, "cores": cores}
+    return {"tag": lock.release_tag, "build": lock.build, "cores": cores}
 
 
 def fetch(lock: _native.CoresLock, data_dir: Path, source: str | None, report: Report) -> list[str]:

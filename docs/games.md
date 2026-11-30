@@ -495,6 +495,8 @@ The pinned build of each core, parsed by `gth_config::CoresLock`. The cores work
 and releases it, and `gth cores fetch` checks this platform's build against it (docs/cores.md):
 
 ```toml
+build = "ubuntu-24.04/glibc-2.39"   # required: the Linux build environment (docs/cores.md)
+
 [cores.fbneo]
 repo = "https://github.com/libretro/FBNeo"
 commit = "<40 hex digits>"

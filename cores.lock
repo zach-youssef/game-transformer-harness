@@ -1,5 +1,7 @@
 # Pinned libretro core builds. docs/cores.md says how to bump a pin.
 
+build = "ubuntu-24.04/glibc-2.39"
+
 [cores.ale]
 repo = "https://github.com/zach-youssef/Arcade-Learning-Environment"
 commit = "ef6d7ffe2159cd2e3a7d28891961ec17a12730d4"
