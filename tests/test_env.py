@@ -548,6 +548,15 @@ def test_native_core_info(testcore_path: Path, tmp_path: Path):
         av = core.av_info()
         assert (av["base_width"], av["base_height"], av["fps"]) == (320, 240, 60)
         assert core.memory(0) is None, "no save RAM"
+        assert core.option("gth_testcore_step") == "2", "the default"
+        assert core.option("no_such_option") is None
+        frame = core.native_frame()
+        assert (frame.shape, frame.dtype) == ((240, 320, 3), np.uint8)
+        core.step(1, 0, 0.0)
+        # The core's own size, not the 8x8 observation; the background's green is the frame.
+        frame = core.native_frame()
+        assert frame.shape == (240, 320, 3)
+        assert frame[239, 0].tolist() == [0, 1, 0]
         assert core.resets_to_load_state
         assert not core.closed
     finally:

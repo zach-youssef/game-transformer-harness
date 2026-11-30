@@ -138,7 +138,11 @@ rather than misreading it.
   core_path, content, system_dir)` loads the core with the recording's core options and settle
   frames, checks the core version, the content (above) and that every RAM variable is in the
   core's memory, and loads the start state. `step()` replays one agent step, `run_to_end()` the
-  rest. `run_until_terminated(game, cap)` replays frame by frame until a game config's
+  rest, `run_to(frame)` up to a frame (inside a step if need be; `memory(id)` then reads the
+  core there, for `gth dump`). `Replayer::load_with_options(..., options)` sets `options`
+  over the recording's core options; if one differs from them, checks stop comparing frame
+  hashes but still compare the RAM, so it is only for options that change what the core
+  outputs (`gth dump`'s PCE framing, docs/dump.md). `run_until_terminated(game, cap)` replays frame by frame until a game config's
   `episode.terminate` first holds, `cap` frames are replayed or the recording ends, and
   returns where it stopped with that config's RAM variables there (the config may be today's
   `games/<id>/game.toml` rather than the recording's own, so its variables are checked against

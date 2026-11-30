@@ -137,6 +137,26 @@ def test_episodes_are_recorded_and_replay_the_same_frames(
     assert len(frames) == 201 and frames[0].shape == (100, 50, 3)
 
 
+def test_a_replay_stops_at_any_frame_with_its_memory_and_native_frame(
+    testcore_path: Path, testcore_data: Path, content: Path, tmp_path: Path
+):
+    paths, _, _ = play(testcore_path, testcore_data, record(tmp_path / "recordings"), 1, 20)
+    with replayer(paths[0], testcore_path, content) as replay:
+        # Frame 10 is inside a step (FRAMESKIP frames each).
+        assert replay.run_to(10) == 10 == replay.frame
+        ram = replay.memory(2)
+        frame = replay.native_frame()
+        assert replay.option("gth_testcore_step") == "4", "games/testcore's choice"
+        assert replay.run_to(5) == 10, "never backwards"
+        assert replay.run_to(11) == 11
+        after = replay.native_frame()
+        assert replay.run_to(10_000) == replay.frames
+    assert ram is not None and len(ram) == 256
+    assert frame.shape == (240, 320, 3), "the core's size, not the 60x80 observation"
+    # The background's green is the frame number: one frame later, one more.
+    assert int(after[239, 0, 1]) == (int(frame[239, 0, 1]) + 1) % 256
+
+
 def test_a_sticky_episode_with_no_ops_replays_without_its_rng(
     testcore_path: Path, testcore_data: Path, content: Path, tmp_path: Path
 ):

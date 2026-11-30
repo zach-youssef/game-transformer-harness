@@ -7,9 +7,10 @@ use std::path::PathBuf;
 use numpy::PyArray3;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 use crate::config::GameConfig;
-use crate::core::{pipeline, render};
+use crate::core::{native_frame, pipeline, render};
 use crate::errors;
 
 /// The replayer (`None` once closed, which unloads its core) and its observation pipeline.
@@ -37,9 +38,15 @@ impl Replayer {
 impl Replayer {
     /// Opens the recording in `recording_dir` and loads its core (one per process) with the
     /// recording's core options and `content_path`, from its start state. The observation
-    /// arguments are `_native.Core`'s. Raises `ConfigError` if the core build or the content
+    /// arguments are `_native.Core`'s. `core_options` are set over the recording's, and if one
+    /// differs from it, checks stop comparing frame hashes (`compares_frames`; gth-record's
+    /// `Replayer::load_with_options`). Raises `ConfigError` if the core build or the content
     /// differ from the recording's.
     #[new]
+    #[pyo3(signature = (
+        recording_dir, core_path, content_path, system_dir, obs_height, obs_width, crop, rotate,
+        interpolation, core_options = None,
+    ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -52,6 +59,7 @@ impl Replayer {
         crop: Option<(usize, usize, usize, usize)>,
         rotate: u32,
         interpolation: &str,
+        core_options: Option<BTreeMap<String, String>>,
     ) -> errors::Result<Self> {
         let pipeline = pipeline(
             obs_height,
@@ -63,7 +71,13 @@ impl Replayer {
         )?;
         let replayer = py.detach(|| {
             let recording = gth_record::Recording::open(&recording_dir)?;
-            gth_record::Replayer::load(recording, &core_path, content_path.as_deref(), &system_dir)
+            gth_record::Replayer::load_with_options(
+                recording,
+                &core_path,
+                content_path.as_deref(),
+                &system_dir,
+                &core_options.unwrap_or_default(),
+            )
         })?;
         Ok(Replayer {
             replayer: Some(replayer),
@@ -112,6 +126,46 @@ impl Replayer {
         let game = &config.config;
         let stopped = py.detach(|| replayer.run_until_terminated(game, cap))?;
         Ok((stopped.frame, stopped.ram, stopped.terminated))
+    }
+
+    /// Replays frame by frame, verifying checks, until `frame` frames have run in all or the
+    /// recording ends, without rendering; returns the frames replayed in all. Stops inside an
+    /// agent step if `frame` is there. Raises `DesyncError` at a check that differs.
+    fn run_to(&mut self, py: Python<'_>, frame: u64) -> errors::Result<u64> {
+        let replayer = self.replayer_mut()?;
+        Ok(py.detach(|| replayer.run_to(frame))?)
+    }
+
+    /// A copy of the core's memory `id` now (`RETRO_MEMORY_*` or a core's private id), or
+    /// `None` if it has none, as `Core.memory`.
+    fn memory<'py>(
+        &mut self,
+        py: Python<'py>,
+        id: u32,
+    ) -> errors::Result<Option<Bound<'py, PyBytes>>> {
+        Ok(self
+            .replayer_mut()?
+            .memory(id)
+            .map(|memory| PyBytes::new(py, memory)))
+    }
+
+    /// Core option `key`'s current value (the recording's choice or the core's default), as
+    /// `Core.option`.
+    fn option(&self, key: &str) -> errors::Result<Option<String>> {
+        Ok(self.replayer()?.core().option(key))
+    }
+
+    /// The last frame replayed as `uint8[height, width, 3]` RGB8 at the core's own size, as
+    /// `Core.native_frame`: black at the base size before the first frame.
+    fn native_frame<'py>(&self, py: Python<'py>) -> errors::Result<Bound<'py, PyArray3<u8>>> {
+        native_frame(py, self.replayer()?.core())
+    }
+
+    /// Whether checks compare frame hashes: not when `core_options` changed one of the
+    /// recording's.
+    #[getter]
+    fn compares_frames(&self) -> errors::Result<bool> {
+        Ok(self.replayer()?.compares_frames())
     }
 
     /// Frames replayed so far.

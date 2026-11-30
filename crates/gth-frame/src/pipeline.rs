@@ -284,30 +284,7 @@ impl Pipeline {
 
     /// The part of `frame` to keep, checked against the frame and its buffer.
     fn region(&self, frame: &FrameRef<'_>) -> Result<Rect, Error> {
-        let frame_error = || Error::Frame {
-            width: frame.width,
-            height: frame.height,
-            pitch: frame.pitch,
-            len: frame.data.len(),
-        };
-        let row = frame
-            .width
-            .checked_mul(frame.format.bytes_per_pixel())
-            .ok_or_else(frame_error)?;
-        let needed = frame
-            .height
-            .checked_sub(1)
-            .and_then(|rows| rows.checked_mul(frame.pitch))
-            .and_then(|start| start.checked_add(row));
-        if row == 0 || frame.pitch < row || needed.is_none_or(|needed| needed > frame.data.len()) {
-            return Err(frame_error());
-        }
-        let whole = Rect {
-            x: 0,
-            y: 0,
-            width: frame.width,
-            height: frame.height,
-        };
+        let whole = whole_frame(frame)?;
         let Some(crop) = self.crop else {
             return Ok(whole);
         };
@@ -324,6 +301,50 @@ impl Pipeline {
             })
         }
     }
+}
+
+/// The whole of `frame`, checked against its buffer: non-empty, with every row in `data`.
+fn whole_frame(frame: &FrameRef<'_>) -> Result<Rect, Error> {
+    let frame_error = || Error::Frame {
+        width: frame.width,
+        height: frame.height,
+        pitch: frame.pitch,
+        len: frame.data.len(),
+    };
+    let row = frame
+        .width
+        .checked_mul(frame.format.bytes_per_pixel())
+        .ok_or_else(frame_error)?;
+    let needed = frame
+        .height
+        .checked_sub(1)
+        .and_then(|rows| rows.checked_mul(frame.pitch))
+        .and_then(|start| start.checked_add(row));
+    if row == 0 || frame.pitch < row || needed.is_none_or(|needed| needed > frame.data.len()) {
+        return Err(frame_error());
+    }
+    Ok(Rect {
+        x: 0,
+        y: 0,
+        width: frame.width,
+        height: frame.height,
+    })
+}
+
+/// Converts the whole of `frame` to RGB8 at its own size, with no crop, rotation or resize:
+/// the frame as the core drew it, for dumps that must match other tools pixel for pixel.
+/// `dst` is resized to [`rgb8_len`]`(frame.height, frame.width)`, row-major. 5- and 6-bit
+/// channels expand as `v << 3 | v >> 2` and `v << 2 | v >> 4`.
+pub fn to_rgb8(frame: &FrameRef<'_>, dst: &mut Vec<u8>) -> Result<(), Error> {
+    let whole = whole_frame(frame)?;
+    let len = rgb8_len(whole.height, whole.width).ok_or(Error::OutputSize {
+        height: whole.height,
+        width: whole.width,
+    })?;
+    dst.clear();
+    dst.resize(len, 0);
+    convert(frame, whole, Rotation::None, dst);
+    Ok(())
 }
 
 /// Converts `region` of `frame` to RGB8 and rotates it into `dst` (sized for the result).
@@ -493,6 +514,41 @@ mod tests {
         let (data, w, h, pitch) = grid();
         let out = render(frame_of(&data, w, h, pitch), (2, 3), None, Rotation::None).unwrap();
         assert_eq!(reds(&out), [0, 1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn to_rgb8_keeps_the_frame_size() {
+        let (data, w, h, pitch) = grid();
+        let mut out = vec![9; 100];
+        to_rgb8(&frame_of(&data, w, h, pitch), &mut out).unwrap();
+        assert_eq!(out.len(), 2 * 3 * 3);
+        assert_eq!(reds(&out), [0, 1, 2, 3, 4, 5]);
+        // RGB565 expands like gpgx-frame's PNG writer.
+        let p = (31u16 << 11) | (32 << 5) | 1;
+        let bytes = p.to_ne_bytes();
+        let frame = FrameRef {
+            data: &bytes,
+            width: 1,
+            height: 1,
+            pitch: 2,
+            format: PixelFormat::Rgb565,
+        };
+        to_rgb8(&frame, &mut out).unwrap();
+        assert_eq!(out, [0xFF, 0x82, 0x08]);
+    }
+
+    #[test]
+    fn to_rgb8_checks_the_buffer() {
+        let (data, w, h, pitch) = grid();
+        let mut out = Vec::new();
+        assert!(matches!(
+            to_rgb8(&frame_of(&data[..pitch + w * 4 - 1], w, h, pitch), &mut out),
+            Err(Error::Frame { .. })
+        ));
+        assert!(matches!(
+            to_rgb8(&frame_of(&data, 0, h, pitch), &mut out),
+            Err(Error::Frame { .. })
+        ));
     }
 
     #[test]

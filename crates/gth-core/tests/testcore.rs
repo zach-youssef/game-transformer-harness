@@ -427,6 +427,13 @@ fn core_options_are_set_before_the_core_reads_them() {
     let mut core = load_with(None, &[("gth_testcore_step", "4")]).unwrap();
     core.run_frames(1, RIGHT);
     assert_eq!(square(&pixels(&core)), (152 + 4, 112), "4 pixels per frame");
+    assert_eq!(core.option("gth_testcore_step").as_deref(), Some("4"));
+    assert_eq!(
+        core.option("gth_testcore_lag").as_deref(),
+        Some("off"),
+        "the default"
+    );
+    assert_eq!(core.option("no_such_option"), None);
     drop(core);
     for (options, reason) in [
         (

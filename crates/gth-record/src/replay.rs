@@ -137,6 +137,9 @@ pub struct Replayer {
     frame: u64,
     /// Index of the next check to compare.
     next_check: usize,
+    /// Whether checks compare frame hashes: not after [`load_with_options`](Self::load_with_options)
+    /// changed an option.
+    compare_frames: bool,
 }
 
 impl Replayer {
@@ -149,6 +152,27 @@ impl Replayer {
         core_path: &Path,
         content_path: Option<&Path>,
         system_dir: &Path,
+    ) -> Result<Replayer> {
+        Self::load_with_options(
+            recording,
+            core_path,
+            content_path,
+            system_dir,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// As [`load`](Self::load), with `options` set over the recording's core options: for
+    /// options that change only what the core outputs, such as PCE Fast's scanlines for
+    /// `gth dump`. If one differs from the recording's `game.toml`, checks stop comparing
+    /// frame hashes, since the frames differ by design; they still compare the RAM variables
+    /// and the RAM hash, so an option that changes the emulation still desyncs.
+    pub fn load_with_options(
+        recording: Recording,
+        core_path: &Path,
+        content_path: Option<&Path>,
+        system_dir: &Path,
+        options: &BTreeMap<String, String>,
     ) -> Result<Replayer> {
         let mismatch = |reason: String| Error::Mismatch {
             path: recording.dir.clone(),
@@ -181,14 +205,22 @@ impl Replayer {
             }
             (None, None) => {}
         }
+        let mut core_options = recording.game.core_options.clone();
+        let mut changed = false;
+        for (key, value) in options {
+            changed |= core_options.get(key) != Some(value);
+            core_options.insert(key.clone(), value.clone());
+        }
         let core = Core::load(
             core_path,
             content_path,
             system_dir,
-            &recording.game.core_options,
+            &core_options,
             recording.game.settle_frames,
         )?;
-        Replayer::new(recording, core)
+        let mut replayer = Replayer::new(recording, core)?;
+        replayer.compare_frames = !changed;
+        Ok(replayer)
     }
 
     /// Replays `recording` on `core`, which must have loaded the recording's game with its
@@ -230,6 +262,7 @@ impl Replayer {
             core,
             frame: 0,
             next_check: 0,
+            compare_frames: true,
         })
     }
 
@@ -245,6 +278,11 @@ impl Replayer {
     /// loading states through it would desync the replay, so it stays in the crate.
     pub(crate) fn core_mut(&mut self) -> &mut Core {
         &mut self.core
+    }
+
+    /// Whether checks compare frame hashes ([`load_with_options`](Self::load_with_options)).
+    pub fn compares_frames(&self) -> bool {
+        self.compare_frames
     }
 
     /// Frames replayed so far.
@@ -311,6 +349,20 @@ impl Replayer {
         })
     }
 
+    /// Replays frame by frame, verifying checks, until `frame` frames have run in all or the
+    /// recording ends; returns the number of frames replayed in all. Stops inside an agent
+    /// step if `frame` is there (for dumps of one frame, `gtharness.dump`).
+    pub fn run_to(&mut self, frame: u64) -> Result<u64> {
+        while self.frame < frame && self.run_frame()?.is_some() {}
+        Ok(self.frame)
+    }
+
+    /// The core's memory area `id` now (as [`Core::memory`]): a libretro id or a core's
+    /// private one. For dumps and labels, never a policy's input.
+    pub fn memory(&mut self, id: u32) -> Option<&[u8]> {
+        self.core.memory(id)
+    }
+
     /// Replays the rest of the recording; returns the number of frames replayed in all.
     pub fn run_to_end(&mut self) -> Result<u64> {
         while self.step()?.is_some() {}
@@ -333,7 +385,8 @@ impl Replayer {
             .map(|(name, (a, e))| format!("RAM variable {name} is {a:?}, recorded {e:?}"))
             .or_else(|| (actual.ram_hash != expected.ram_hash).then(|| "RAM hash differs".into()))
             .or_else(|| {
-                (actual.frame_hash != expected.frame_hash).then(|| "frame hash differs".into())
+                (self.compare_frames && actual.frame_hash != expected.frame_hash)
+                    .then(|| "frame hash differs".into())
             });
         match detail {
             Some(detail) => Err(Error::Desync {

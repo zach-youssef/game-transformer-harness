@@ -169,6 +169,27 @@ fn five_thousand_random_frames_replay_without_desync() {
 }
 
 #[test]
+fn run_to_stops_at_a_frame_inside_a_step_with_its_memory() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let (path, _) = record(&dir.0, 300, 60, &mut Rng(2));
+    let mut replayer = replay(&path, &content(&dir.0)).unwrap();
+    assert_eq!(replayer.run_to(123).unwrap(), 123);
+    let ram = replayer.memory(MemoryId::SystemRam.id()).unwrap().to_vec();
+    assert_eq!(replayer.run_to(100).unwrap(), 123, "never runs backwards");
+    assert_eq!(replayer.run_to(10_000).unwrap(), 300, "stops at the end");
+    drop(replayer);
+    let game = game();
+    let mut core = load(&game, &content(&dir.0));
+    let recording = Recording::open(&path).unwrap();
+    core.unserialize(&recording.start_state).unwrap();
+    for input in &recording.inputs[..123] {
+        core.run_frames(1, input.buttons);
+    }
+    assert_eq!(core.memory(MemoryId::SystemRam.id()).unwrap(), ram);
+}
+
+#[test]
 fn a_sticky_recording_keeps_the_effective_masks_and_replays_without_desync() {
     let _serial = serial();
     let dir = TempDir::new();
@@ -1446,4 +1467,63 @@ fn a_replay_stops_where_the_episode_first_terminates() {
         replayer.run_until_terminated(&far, 1_000),
         Err(Error::Core(gth_core::Error::Ram { .. }))
     ));
+}
+
+#[test]
+fn an_option_that_changes_only_the_frames_replays_without_frame_checks() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let game = game();
+    let content = content(&dir.0);
+    let mut core = load(&game, &content);
+    core.run_inputs(&game.reset_inputs().unwrap());
+    let path = dir.0.join("framing.gthrec");
+    let mut recorder = Recorder::create(&path, &mut core, &game, Some(&content), info(2)).unwrap();
+    recorder
+        .run(&mut core, 6, RetroButton::Right.bit())
+        .unwrap();
+    let path = recorder.finish(&mut core).unwrap();
+    drop(core);
+    // Drawing the buffered sprite list changes the frames, not the RAM.
+    let options = BTreeMap::from([("gth_testcore_sprites".to_string(), "on".to_string())]);
+
+    let mut changed = game.clone();
+    changed.core_options.extend(options.clone());
+    let recording = Recording::open(&path).unwrap();
+    let mut replayer = Replayer::new(recording, load(&changed, &content)).unwrap();
+    let error = replayer.run_to_end().err().unwrap();
+    assert!(error.to_string().contains("frame hash differs"), "{error}");
+    drop(replayer);
+
+    let system = std::env::temp_dir();
+    let open = |options: &BTreeMap<String, String>| {
+        let recording = Recording::open(&path).unwrap();
+        let testcore = gth_test_support::testcore_path();
+        Replayer::load_with_options(recording, testcore, Some(&content), &system, options).unwrap()
+    };
+    let mut replayer = open(&options);
+    assert!(!replayer.compares_frames());
+    assert_eq!(
+        replayer.core().option("gth_testcore_sprites").as_deref(),
+        Some("on")
+    );
+    assert_eq!(replayer.run_to_end().unwrap(), 6);
+    drop(replayer);
+
+    // The recording's own value keeps the frame checks.
+    let same = BTreeMap::from([(
+        "gth_testcore_step".to_string(),
+        game.core_options["gth_testcore_step"].clone(),
+    )]);
+    let mut replayer = open(&same);
+    assert!(replayer.compares_frames());
+    assert_eq!(replayer.run_to_end().unwrap(), 6);
+    drop(replayer);
+
+    // With frame checks off, the RAM checks still run: a tampered input desyncs.
+    tamper(&path, 3);
+    let mut replayer = open(&options);
+    assert!(!replayer.compares_frames());
+    let error = replayer.run_to_end().err().unwrap();
+    assert!(error.to_string().contains("RAM variable"), "{error}");
 }

@@ -114,6 +114,13 @@ path, so the env imports it from `_native` directly.
 - `area(name)` copies a named state area (docs/libretro.md, "Named areas"), such as Psikyo's
   `Palette` or owner plane, or returns None; `RetroEnv.area` passes it on. Like `memory(id)`,
   it is for labels and tests, never a policy's input.
+- `native_frame()` returns the last frame the core drew as a new `uint8[height, width, 3]`
+  RGB8 array at the core's own size, with no crop, rotation or resize (`gth_frame::to_rgb8`,
+  which expands 5- and 6-bit channels as `v << 3 | v >> 2` and `v << 2 | v >> 4`):
+  black at the base size after a load or reset until the core draws. `option(key)` is a core
+  option's current value (the choice made at load, else the core's default), or None if the
+  core has no such option. Both are for dumps (`gth dump`), never a policy's
+  input.
 - `close()` drops the `gth_core::Core`, which unloads it and frees the process's one core slot
   (architecture.md, "One core per process"); later calls raise `ValueError`. Dropping the
   Python object does the same, but only when the garbage collector gets to it, so code that
@@ -137,8 +144,14 @@ path, so the env imports it from `_native` directly.
 `gth_record::Replayer`, which owns its core, and an observation pipeline taking the same
 explicit arguments as `Core`'s. `step()` replays one agent step (GIL released) and returns
 `(joypad mask of its first frame, frames, observation)`, or `None` at the end; `run_to_end()`
-verifies the rest without rendering. A desync raises `DesyncError`. Like `Core`, it holds the
-process's one core slot until `close()`.
+verifies the rest without rendering. `run_to(frame)` replays frame by frame without rendering
+until `frame` frames have run in all (stopping inside a step if need be) or the recording ends,
+and returns the frames replayed. `memory(id)`, `option(key)` and `native_frame()` are `Core`'s,
+on the replayed core, for `gth dump`. The optional `core_options` are set over the
+recording's: if one differs from it, checks compare the RAM but not frame hashes
+(`compares_frames`), for options that change only the output, such as `gth dump`'s PCE
+framing. A desync raises `DesyncError`. Like
+`Core`, it holds the process's one core slot until `close()`.
 
 ## Shards
 

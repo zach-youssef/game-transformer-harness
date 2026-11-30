@@ -11,6 +11,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use gth_frame::RGB8_BYTES_PER_PIXEL;
+
 use crate::config::GameConfig;
 use crate::cores::CoresLock;
 use crate::errors;
@@ -75,6 +77,28 @@ pub(crate) fn render<'py>(
         Ok::<_, errors::Error>(buffer)
     })?;
     Ok(into_frame_array(py, buffer, height, width, channels))
+}
+
+/// The core's last frame as RGB8 at the size the core drew it, with no crop, rotation or
+/// resize (`gth_frame::to_rgb8`), for dumps (`gtharness.dump`).
+pub(crate) fn native_frame<'py>(
+    py: Python<'py>,
+    core: &gth_core::Core,
+) -> errors::Result<Bound<'py, PyArray3<u8>>> {
+    let (buffer, height, width) = py.detach(|| {
+        core.with_frame(|frame| {
+            let mut buffer = frame_buffer(frame.height, frame.width, RGB8_BYTES_PER_PIXEL)?;
+            gth_frame::to_rgb8(&frame, &mut buffer)?;
+            Ok::<_, errors::Error>((buffer, frame.height, frame.width))
+        })
+    })?;
+    Ok(into_frame_array(
+        py,
+        buffer,
+        height,
+        width,
+        RGB8_BYTES_PER_PIXEL,
+    ))
 }
 
 /// `Color::Gray` for `grayscale`, else `Color::Rgb`.
@@ -399,6 +423,20 @@ impl Core {
         let core = self.core_not_recording()?;
         py.detach(|| core.unserialize(state))?;
         Ok(())
+    }
+
+    /// Core option `key`'s current value: the one chosen at load, the core's default
+    /// otherwise; `None` if the core has no such option.
+    fn option(&mut self, key: &str) -> errors::Result<Option<String>> {
+        Ok(self.core()?.option(key))
+    }
+
+    /// The last frame the core drew as `uint8[height, width, 3]` RGB8 at the core's own size,
+    /// unlike observations (no crop, rotation or resize): black at the base size after a load
+    /// or reset until the core draws. For dumps (`gtharness.dump`).
+    fn native_frame<'py>(&mut self, py: Python<'py>) -> errors::Result<Bound<'py, PyArray3<u8>>> {
+        let core = self.core()?;
+        native_frame(py, core)
     }
 
     /// A copy of the core's memory `id` (`RETRO_MEMORY_*`), or `None` if it has none.

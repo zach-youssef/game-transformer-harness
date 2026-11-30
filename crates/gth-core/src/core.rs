@@ -501,6 +501,16 @@ impl Core {
         &self.system_info
     }
 
+    /// Core option `key`'s current value (`SET_VARIABLES`): the caller's choice at load, the
+    /// core's default otherwise. `None` if the core declares no such option.
+    pub fn option(&self, key: &str) -> Option<String> {
+        host::host()
+            .options
+            .iter()
+            .find(|o| o.key.to_bytes() == key.as_bytes())
+            .map(|o| String::from_utf8_lossy(o.value.to_bytes()).into_owned())
+    }
+
     pub fn av_info(&self) -> AvInfo {
         self.av_info
     }

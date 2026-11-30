@@ -3,7 +3,7 @@
 
 mod pipeline;
 
-pub use pipeline::{Color, Error, Filter, Pipeline, Rect, Rotation, luma};
+pub use pipeline::{Color, Error, Filter, Pipeline, Rect, Rotation, luma, to_rgb8};
 
 /// A source frame's pixel format: the three libretro formats, each a native-endian integer per
 /// pixel.
