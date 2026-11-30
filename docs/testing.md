@@ -14,6 +14,7 @@ TheaterPC only.
 | The Python package: env, recording, shards, training windows, dataset importers, CLI, captures, game configs, benchmark, evaluation protocols, policies, evaluation runner, metrics | `tests/test_env.py`, `test_record.py`, `test_shards.py`, `test_windows.py`, `test_import_dqn_replay.py`, `test_import_rl_unplugged.py`, `test_cli.py`, `test_capture.py`, `test_games.py`, `test_bench.py`, `test_protocol.py`, `test_policies.py`, `test_evaluate.py`, `test_metrics.py` | pytest |
 | A game on its real core and the user's ROM (skips without them) | `tests/test_<game-id>.py`, e.g. `test_gunhed.py` | pytest |
 | A real core on content the test writes itself, no ROM (skips without `data/cores/`, as on CI; `test_sms_load.py` also skips if the core isn't the pinned build) | `tests/test_sms_load.py` (`.sms` on `genesis_plus_gx`), `tests/test_ale_core.py` | pytest |
+| A real core checked against ppu's dump tools (skips without ppu's checkout in `GTH_PPU_DIR`, the ROM or the pinned core) | `tests/test_dump.py` (docs/dump.md, "Checks") | pytest |
 
 Shared pytest fixtures are in `tests/conftest.py`: `testcore_path` (the built test core), `rom`
 and `core` (below), `testcore_data` (the files `games/testcore/game.toml` names, written to a

@@ -6,7 +6,8 @@ scripted captures (docs/recording-format.md, "Scripted captures"); ``gth evaluat
 under an evaluation protocol (docs/evaluation.md, "Running an evaluation"); ``gth
 reference-scores``: human reference scores (docs/evaluation.md, "Human reference"); ``gth
 import-dqn-replay`` and ``gth import-rlu``: DQN-Replay and RL Unplugged slices as shards
-(docs/recording-format.md, "Imported datasets")."""
+(docs/recording-format.md, "Imported datasets"); ``gth dump``: a frame's video memory in ppu's
+dump formats (docs/dump.md)."""
 
 from __future__ import annotations
 
@@ -17,7 +18,17 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from gtharness import _native, bench, capture, cores, evaluate, ramsearch, reference, shards
+from gtharness import (
+    _native,
+    bench,
+    capture,
+    cores,
+    dump,
+    evaluate,
+    ramsearch,
+    reference,
+    shards,
+)
 from gtharness.env import GAMES_DIR
 from gtharness.errors import ConfigError
 from gtharness.importers import dqn_replay, rl_unplugged
@@ -108,6 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     capture.add_parser(commands)
     evaluate.add_parser(commands)
     reference.add_parser(commands)
+    dump.add_parser(commands)
     dqn_replay.add_parser(commands)
     rl_unplugged.add_parser(commands)
     _add_cores_parser(commands)
@@ -124,6 +136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return evaluate.main(args)
     if args.command == "reference-scores":
         return reference.main(args)
+    if args.command == "dump":
+        return dump.main(args)
     if args.command == "import-dqn-replay":
         return dqn_replay.main(args)
     if args.command == "import-rlu":

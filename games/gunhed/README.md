@@ -12,6 +12,20 @@ with II and bombs with I, so `b` is the shot slot and `a` the bomb slot. Holding
 its own (the game's autofire). Select is the speed change (shown as arrows under "SC"); the harness never lets a policy press Select or Start (docs/actions.md), so the ship
 keeps its starting speed for the whole episode.
 
+## Core options
+
+`game.toml` keeps `mednafen_pce_fast`'s default framing: `pce_fast_initial_scanline = 3` and
+`pce_fast_last_scanline = 242`, 240 rows from VDC line 17. Recordings, observations and
+ours-v1 see that frame. `gth dump` alone sets 0 and 241 (242 rows from line 14, the framing of
+ppu's Mesen dumps), only for its own replay, and records them in `info.txt`'s `coreOptions`
+(docs/dump.md, "PC Engine framing").
+
+Checked on 2026-11-30 with the ROM and the pinned core, without the savestates in `states/`:
+`test_dump.py`'s gunhed test (a recording at the default framing dumps 242 rows and replays
+with the dump's options without a desync) and `test_gunhed.py`'s scripted session and search
+scripts that need no savestate passed. `test_an_area_clear_does_not_end_the_episode` and the
+`stage` search were skipped.
+
 ## Reset
 
 From power-on: Run (Start) held for the first 20 frames skips the intro to the title, which

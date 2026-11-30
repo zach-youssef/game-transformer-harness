@@ -1,0 +1,494 @@
+"""``gth dump`` (docs/dump.md) on the test core's fake Genesis and PCE video memory
+(docs/libretro.md, "Test core"), and, where the user has them, on the real cores: a gunhed
+recording, ppu's pce-test.s and a byte-for-byte comparison with ppu's gpgx-dump.sh. The ppu tests
+need ppu's checkout in GTH_PPU_DIR and skip without it, as on CI."""
+
+import csv
+import os
+import shutil
+import struct
+import subprocess
+import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from gtharness import _native, dump
+from gtharness.cli import main
+from gtharness.env import GAMES_DIR
+from gtharness.errors import ConfigError
+
+FRAMES = 12
+"""Frames recorded from the start state: enough for every phase of the fake registers (the
+test core's sprites cycle every 8 frames, H32 every 3, the hscroll mode every 4)."""
+
+
+def dump_config(**options: str) -> _native.GameConfig:
+    """games/testcore/game.toml with ``options`` added to its core options."""
+    text = (GAMES_DIR / "testcore" / "game.toml").read_text(encoding="utf-8")
+    lines = "".join(f'{key} = "{value}"\n' for key, value in options.items())
+    text = text.replace("[core_options]\n", "[core_options]\n" + lines, 1)
+    return _native.GameConfig.parse(text, "testcore game.toml with dump options")
+
+
+def content_of(data: Path) -> Path:
+    """The content file testcore_data put in the ROM directory."""
+    return data.parent / "roms" / "sub" / "renamed.gthc"
+
+
+def record(testcore_path: Path, data: Path, out: Path, **options: str) -> Path:
+    """A test core recording of `FRAMES` frames with no input, with ``options``."""
+    config = dump_config(**options)
+    core = _native.Core(
+        testcore_path,
+        content_of(data),
+        data / "system",
+        config.core_options,
+        config.settle_frames,
+        1,
+        1,
+        None,
+        0,
+        "area",
+        False,
+        False,
+    )
+    try:
+        core.run_inputs([(0, 3)])
+        core.start_recording(out, config, "testcore", None, "scripted", "test", "CC0-1.0", 4)
+        core.run_inputs([(0, FRAMES)])
+        path = core.finish_recording()
+    finally:
+        core.close()
+    assert path is not None
+    return path
+
+
+@contextmanager
+def replayer(
+    path: Path, testcore_path: Path, data: Path, options: dict[str, str] | None = None
+) -> Iterator[_native.Replayer]:
+    replay = _native.Replayer(
+        path, testcore_path, content_of(data), data / "system", 1, 1, None, 0, "area", options
+    )
+    try:
+        yield replay
+    finally:
+        replay.close()
+
+
+def decode_png(data: bytes) -> np.ndarray:
+    """An 8-bit RGB PNG written with filter 0 on every row (as `dump.png` writes it)."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n"
+    at, idat, header = 8, b"", None
+    while at < len(data):
+        (length,) = struct.unpack_from(">I", data, at)
+        kind, body = data[at + 4 : at + 8], data[at + 8 : at + 8 + length]
+        (crc,) = struct.unpack_from(">I", data, at + 8 + length)
+        assert crc == zlib.crc32(kind + body) & 0xFFFF_FFFF
+        if kind == b"IHDR":
+            header = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat += body
+        at += 12 + length
+    assert header is not None
+    width, height, depth, colour, *_ = header
+    assert (depth, colour) == (8, 2)
+    raw = np.frombuffer(zlib.decompress(idat), dtype=np.uint8).reshape(height, width * 3 + 1)
+    assert not raw[:, 0].any(), "filter 0 on every row"
+    return raw[:, 1:].reshape(height, width, 3)
+
+
+def info_of(out: Path) -> list[tuple[str, str]]:
+    lines = (out / "info.txt").read_text(encoding="utf-8").splitlines()
+    return [tuple(line.split("=", 1)) for line in lines]  # type: ignore[misc]
+
+
+def pce_rows(out: Path) -> np.ndarray:
+    data = (out / "registers.bin").read_bytes()
+    return np.frombuffer(data, dtype="<u2").reshape(-1, dump.PCE_ROW_FIELDS)
+
+
+def test_a_genesis_frame_is_written_in_ppus_formats(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path
+):
+    path = record(testcore_path, testcore_data, tmp_path / "a.gthrec", gth_testcore_video="genesis")
+    out = tmp_path / "dump"
+    frame = 5
+    written = dump.dump_replay(path, frame, out, testcore_data, core_path=testcore_path)
+    assert written.warnings == []
+    files = {name: (out / name).read_bytes() for name in written.files}
+    assert {name: len(data) for name, data in files.items() if name != "screenshot.png"} == {
+        "vram.bin": 0x10000,
+        "cram.bin": 128,
+        "vsram.bin": 80,
+        "registers.bin": 24,
+    }
+    vram = np.frombuffer(files["vram.bin"], dtype=">u2")
+    n = int(vram[0])  # the test core's VRAM word w is w + its frame number
+    assert np.array_equal(vram[: 0xF000 // 2], (np.arange(0xF000 // 2) + n) & 0xFFFF)
+    packed = (np.arange(64) * 7 + n) & 0x1FF
+    bus = ((packed & 0x1C0) << 3) | ((packed & 0x38) << 2) | ((packed & 7) << 1)
+    assert np.array_equal(np.frombuffer(files["cram.bin"], dtype=">u2"), bus)
+    vsram = (np.arange(40) * 0x1234 + n) & 0xFFFF  # unmasked, as stored
+    assert np.array_equal(np.frombuffer(files["vsram.bin"], dtype=">u2"), vsram)
+    assert files["registers.bin"][5] == 0x78
+    assert files["registers.bin"][11] == n % 4
+
+    with replayer(path, testcore_path, testcore_data, dump.FRAMING_OPTIONS["gth_testcore"]) as r:
+        r.run_to(frame)
+        expected = r.native_frame()
+    assert np.array_equal(decode_png(files["screenshot.png"]), expected)
+    info = info_of(out)
+    assert info[2][0] == "libraryVersion" and info[2][1]
+    assert info[:2] + info[3:] == [
+        ("console", "Genesis"),
+        ("core", "gth_testcore"),
+        ("pin", "unpinned"),
+        ("recording", str(path)),
+        ("coreOptions", "gth_testcore_initial_scanline=0"),
+        ("frame", str(frame)),
+        ("width", str(expected.shape[1])),
+        ("height", str(expected.shape[0])),
+        ("perLine", "no"),
+    ]
+
+
+def test_the_genesis_cram_conversion_spreads_each_component():
+    packed = np.array([0b111_000_000, 0b000_111_000, 0b000_000_111, 0b101_010_001], dtype=np.uint16)
+    assert dump.cram_to_bus(packed).tolist() == [0x0E00, 0x00E0, 0x000E, 0x0A42]
+
+
+@pytest.mark.parametrize("initial", [0, 3])
+def test_pce_rows_follow_the_initial_scanline_option(
+    initial: int, testcore_path: Path, testcore_data: Path, tmp_path: Path
+):
+    options = {"gth_testcore_video": "pce", "gth_testcore_initial_scanline": str(initial)}
+    out = tmp_path / "dump"
+    written = dump.dump_rom(content_of(testcore_data), "gth_testcore", 3, out, testcore_data,
+                            core_options=options, core_path=testcore_path)  # fmt: skip
+    info = dict(info_of(out))
+    assert info["coreOptions"] == f"gth_testcore_initial_scanline={initial},gth_testcore_video=pce"
+    height = int(info["height"])
+    assert info["console"] == "PC Engine"
+    assert info["firstLine"] == str(14 + initial)
+    assert (info["rows"], info["rowBytes"]) == (str(height), "32")
+    assert {name: len(data) for name, data in written.files.items()} | {"screenshot.png": 0} == {
+        "vram.bin": 0x10000,
+        "palette.bin": 1024,
+        "sat.bin": 512,
+        "registers.bin": 32 * height,
+        "screenshot.png": 0,
+    }
+    vram = np.frombuffer((out / "vram.bin").read_bytes(), dtype="<u2")
+    n = int(vram[0])
+    palette = np.frombuffer((out / "palette.bin").read_bytes(), dtype="<u2")
+    assert np.array_equal(palette, (np.arange(512) * 5 + n) & 0x1FF)
+
+    rows = pce_rows(out)
+    assert rows.shape == (height, 16)
+    # The test core's display: VSR $0F02 and VDR $EF, 240 lines from VDC line 17.
+    displayed = [14 + initial + r for r in range(height)]
+    on = np.array([17 <= line < 17 + 240 for line in displayed])
+    cr = 0xC8 | (4 if n % 2 else 0)
+    assert (rows[:, 0] == cr).all()
+    assert (rows[:, 2] == n & 0x3FF).all() and (rows[:, 10] == n & 0x3FF).all()
+    assert (rows[:, 3] == 2 * n & 0x1FF).all()
+    assert (rows[:, 14] == 0x10).all() and (rows[:, 15] == 0).all()
+    assert (rows[on, 12] == 0x0B).all() and (rows[~on, 12] == 0x03).all()
+    lines = np.array(displayed)[on] - 17
+    assert np.array_equal(rows[on, 13], lines)
+    assert np.array_equal(rows[on, 11], (2 * n + lines) & 0x1FF)
+    assert (rows[~on, 13] == 0).all() and (rows[~on, 11] == 2 * n & 0x1FF).all()
+    assert on.sum() == (240 if initial == 3 else 237)
+
+
+def test_a_replay_dumps_in_the_dump_framing_and_keeps_its_ram_checks(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path
+):
+    """A recording made with the core's default framing (initial scanline 3) dumps with the
+    dump's (0), and a whole replay with the dump's options passes its checks (RAM only)."""
+    path = record(testcore_path, testcore_data, tmp_path / "a.gthrec", gth_testcore_video="pce")
+    with replayer(path, testcore_path, testcore_data) as replay:
+        assert replay.option("gth_testcore_initial_scanline") == "3"
+        assert replay.compares_frames
+    out = tmp_path / "dump"
+    dump.dump_replay(path, 5, out, testcore_data, core_path=testcore_path)
+    info = dict(info_of(out))
+    assert (info["firstLine"], info["coreOptions"]) == ("14", "gth_testcore_initial_scanline=0")
+
+    framing = dump.FRAMING_OPTIONS["gth_testcore"]
+    with replayer(path, testcore_path, testcore_data, framing) as replay:
+        assert replay.option("gth_testcore_initial_scanline") == "0"
+        assert not replay.compares_frames
+        assert replay.run_to_end() == FRAMES
+
+
+def test_a_reused_output_directory_holds_only_the_last_dump(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path
+):
+    out = tmp_path / "dump"
+    pce = record(testcore_path, testcore_data, tmp_path / "p.gthrec", gth_testcore_video="pce")
+    dump.dump_replay(pce, 2, out, testcore_data, core_path=testcore_path)
+    assert (out / "sat.bin").exists()
+    genesis = record(
+        testcore_path, testcore_data, tmp_path / "g.gthrec", gth_testcore_video="genesis"
+    )
+    written = dump.dump_replay(genesis, 2, out, testcore_data, core_path=testcore_path)
+    assert sorted(p.name for p in out.iterdir()) == sorted([*written.files, "info.txt"])
+    assert dict(info_of(out))["console"] == "Genesis"
+
+
+def test_a_failed_open_leaves_the_core_free(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A config error while opening a replay (here the pin) raises before the replayer takes
+    the process's one core."""
+    path = record(testcore_path, testcore_data, tmp_path / "a.gthrec", gth_testcore_video="pce")
+
+    def no_lock(core_name: str, library: Path) -> str:
+        raise ConfigError("cores.lock unreadable")
+
+    monkeypatch.setattr(dump, "_pin", no_lock)
+    with pytest.raises(ConfigError, match="unreadable") as failed:
+        dump.open_replay(path, testcore_data, core_path=testcore_path)
+    with replayer(path, testcore_path, testcore_data) as replay:  # the slot is free
+        assert replay.run_to_end() == FRAMES
+    del failed
+
+
+def test_scan_writes_one_row_of_counters_per_frame(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path
+):
+    genesis = record(
+        testcore_path, testcore_data, tmp_path / "g.gthrec", gth_testcore_video="genesis"
+    )
+    first = dump.dump_replay(genesis, 1, tmp_path / "first", testcore_data, core_path=testcore_path)
+    n0 = int(np.frombuffer(first.files["vram.bin"][:2], dtype=">u2")[0]) - 1
+    csv_path = tmp_path / "scan.csv"
+    assert main(["dump", str(testcore_data), str(genesis), "--scan", "--out", str(csv_path),
+                 "--core-path", str(testcore_path)]) == 0  # fmt: skip
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    assert list(rows[0]) == list(dump.SCAN_COLUMNS)
+    assert [row["frame"] for row in rows] == [str(f) for f in range(1, FRAMES + 1)]
+    for frame, row in enumerate(rows, 1):
+        n = n0 + frame
+        assert row == {
+            "frame": str(frame),
+            "width": "320",
+            "height": "240",
+            "sprites": str(1 + n % 8),
+            "h40": "0" if n % 3 == 0 else "1",
+            "hscroll_mode": str(n % 4),
+            "window": "0" if n % 2 else "1",
+            "hint": "1" if n % 2 else "0",
+            "wordram_mode": "",
+            "gron": "",
+        }
+
+    pce = record(testcore_path, testcore_data, tmp_path / "p.gthrec", gth_testcore_video="pce")
+    first = dump.dump_replay(pce, 1, tmp_path / "pfirst", testcore_data, core_path=testcore_path)
+    n0 = int(np.frombuffer(first.files["vram.bin"][:2], dtype="<u2")[0]) - 1
+    assert dump.scan(pce, csv_path, testcore_data, core_path=testcore_path) == FRAMES
+    with open(csv_path, newline="", encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    for frame, row in enumerate(rows, 1):
+        n = n0 + frame
+        assert row["sprites"] == str(1 + n % 8)
+        assert row["hint"] == ("1" if n % 2 else "0")
+        assert row["h40"] == row["hscroll_mode"] == row["window"] == row["gron"] == ""
+
+
+def test_rom_runs_from_power_on_with_the_given_options(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    out = tmp_path / "dump"
+    args = ["dump", str(testcore_data), "--rom", str(content_of(testcore_data)),
+            "--core", "gth_testcore", "--frames", "5", "--core-path", str(testcore_path),
+            "--core-option", "gth_testcore_video=pce",
+            "--core-option", "gth_testcore_initial_scanline=0", "--out", str(out)]  # fmt: skip
+    assert main(args) == 0
+    assert "registers.bin" in capsys.readouterr().out
+    info = dict(info_of(out))
+    assert info["frame"] == "5"
+    assert info["rom"] == str(content_of(testcore_data))
+    assert info["pin"] == "unpinned"
+    assert (info["firstLine"], info["rows"]) == ("14", info["height"])
+    assert len((out / "registers.bin").read_bytes()) == 32 * int(info["height"])
+
+
+def test_errors_exit_2_with_a_message(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    plain = record(testcore_path, testcore_data, tmp_path / "plain.gthrec")
+    genesis = record(
+        testcore_path, testcore_data, tmp_path / "g.gthrec", gth_testcore_video="genesis"
+    )
+    data, out, lib = str(testcore_data), str(tmp_path / "out"), str(testcore_path)
+    cases = [
+        (["dump", data, str(plain), "--frame", "1", "--out", out, "--core-path", lib],
+         "neither the Genesis nor the PCE"),
+        (["dump", data, str(genesis), "--frame", "0", "--out", out, "--core-path", lib],
+         f"isn't in the recording's 1 to {FRAMES}"),
+        (["dump", data, str(genesis), "--frame", str(FRAMES + 1), "--out", out,
+          "--core-path", lib], "isn't in the recording's"),
+        (["dump", data, "--frame", "1", "--out", out], "take a RECORDING"),
+        (["dump", data, str(genesis), "--frame", "1", "--frames", "3", "--out", out],
+         "are for --rom"),
+        (["dump", data, "--rom", str(content_of(testcore_data)), "--frames", "3",
+          "--out", out], "--rom takes --core and --frames"),
+        (["dump", data, "--rom", str(tmp_path / "nope.bin"), "--core", "gth_testcore",
+          "--frames", "3", "--out", out, "--core-path", lib], "no such ROM"),
+        (["dump", data, "--rom", str(content_of(testcore_data)), "--core", "gth_testcore",
+          "--frames", "0", "--out", out, "--core-path", lib], "at least 1"),
+    ]  # fmt: skip
+    for args, message in cases:
+        assert main(args) == 2, args
+        assert message in capsys.readouterr().err, args
+    with pytest.raises(SystemExit) as exit:
+        main(["dump", data, "--rom", "x", "--core", "c", "--frames", "1", "--core-option",
+              "novalue", "--out", out])  # fmt: skip
+    assert exit.value.code == 2
+    assert not (tmp_path / "out").exists()
+
+    taken = tmp_path / "file"
+    taken.write_text("not a directory")
+    assert main(["dump", data, str(genesis), "--frame", "1", "--out", str(taken),
+                 "--core-path", lib]) == 2  # fmt: skip
+    assert f"cannot write {taken}" in capsys.readouterr().err
+
+
+# ---- Real cores -------------------------------------------------------------------------------
+
+
+def test_a_gunhed_recording_dumps_mesens_framing_without_a_desync(rom, core, tmp_path: Path):
+    """A gunhed recording made with its game.toml (the core's default framing, 240 rows from
+    VDC line 17) dumps 242 rows from line 14, the framing of ppu's Mesen dumps, and the whole
+    recording replays with the dump's options and passes every RAM check."""
+    content, library = rom("gunhed"), core("gunhed")
+    data = library.parent.parent
+    config = _native.GameConfig.load(GAMES_DIR / "gunhed" / "game.toml")
+    assert "pce_fast_initial_scanline" not in config.core_options
+    game = _native.Core(library, content, data / "system", config.core_options,
+                        config.settle_frames, 1, 1, None, 0, "area", False, False)  # fmt: skip
+    try:
+        game.run_inputs(config.reset_inputs or [])
+        game.start_recording(tmp_path / "rec.gthrec", config, "gunhed", None, "scripted",
+                             "test", "CC0-1.0", 5)  # fmt: skip
+        game.run_inputs([(0, 30), (1 << 7, 60), (1 << 0, 60)])  # right, then B (shot)
+        assert game.native_frame().shape == (240, 256, 3)
+        recording = game.finish_recording()
+    finally:
+        game.close()
+    assert recording is not None
+
+    out = tmp_path / "dump"
+    dump.dump_replay(recording, 150, out, data, rom_dir=content.parent, core_path=library)
+    info = dict(info_of(out))
+    assert (info["width"], info["height"], info["firstLine"], info["rows"]) == (
+        "256",
+        "242",
+        "14",
+        "242",
+    )
+    assert info["coreOptions"] == "pce_fast_initial_scanline=0,pce_fast_last_scanline=241"
+    rows = pce_rows(out)
+    assert rows.shape == (242, 16)
+    on = (rows[:, 12] & 8) != 0
+    assert on.any()
+    assert np.array_equal(rows[on, 13], np.arange(on.sum()))
+    assert decode_png((out / "screenshot.png").read_bytes()).shape == (242, 256, 3)
+
+    framing = dump.FRAMING_OPTIONS["mednafen_pce_fast"]
+    replay = _native.Replayer(recording, library, content, data / "system", 1, 1, None, 0,
+                              "area", framing)  # fmt: skip
+    try:
+        assert not replay.compares_frames
+        assert replay.run_to_end() == 150
+        assert replay.native_frame().shape == (242, 256, 3)
+    finally:
+        replay.close()
+
+
+def ppu_dir() -> Path:
+    value = os.environ.get("GTH_PPU_DIR")
+    if not value:
+        pytest.skip("no ppu checkout (set GTH_PPU_DIR, docs/dump.md)")
+    return Path(value)
+
+
+def test_pce_test_rom_patterns_hold_at_the_frames_end(core, tmp_path: Path):
+    """ppu's tools/dump/test/pce-test.s, checked on what its check.py `pce` mode checks that
+    holds at the frame's end (docs/dump.md, "Checks")."""
+    test = ppu_dir() / "tools" / "dump" / "test"
+    if not shutil.which("ca65") or not shutil.which("ld65"):
+        pytest.skip("no ca65/ld65 (cc65) to assemble pce-test.s")
+    library = core("gunhed")
+    rom = tmp_path / "pce-test.pce"
+    subprocess.run(["ca65", "-o", tmp_path / "pce.o", test / "pce-test.s"], check=True)
+    subprocess.run(["ld65", "-C", test / "pce-test.cfg", "-o", rom, tmp_path / "pce.o"], check=True)
+    out = tmp_path / "dump"
+    dump.dump_rom(rom, "mednafen_pce_fast", 10, out, library.parent.parent,
+                  core_options={}, core_path=library)  # fmt: skip
+    info = dict(info_of(out))
+    assert (info["width"], info["height"], info["firstLine"]) == ("256", "242", "14")
+    vram = (out / "vram.bin").read_bytes()
+    palette = (out / "palette.bin").read_bytes()
+    sat = (out / "sat.bin").read_bytes()
+    c = vram[0xE000]
+    assert c >= 3, "the frame counter is running"
+    assert vram[0xE000:0xE002] == bytes([c, c])
+    assert vram[0xE002:0xE004] in (bytes([c, c]), bytes([(c - 1) & 0xFF] * 2))
+    assert vram[0xE004:0xE006] == bytes([c, c])
+    assert palette[200:202] == bytes([c, 0])
+    assert any(sat[0:8])
+    rows = pce_rows(out)
+    assert rows.shape == (242, 16)
+    fixed = {0: 0x10DF, 1: 164, 4: 0xD9, 5: 0x0202, 6: 0x031F, 7: 0x1A02, 8: 0xDF, 9: 0x03,
+             14: 0xD9, 15: 0x84}  # fmt: skip
+    for field, value in fixed.items():
+        assert (rows[:, field] == value).all(), field
+    on = np.nonzero(rows[:, 12] & 8)[0]
+    assert (on[0], len(on)) == (14, 224)
+    assert (rows[on, 12] == 0x0B).all()
+    # The frame's end is after the raster handler: BXR = c + 12 and BYR = 0.
+    assert (rows[:, 2] == c + 12).all() and (rows[:, 3] == 0).all()
+    assert np.array_equal(rows[on, 13], np.arange(224))
+    assert np.array_equal(rows[on, 11], np.arange(224))
+
+
+def test_a_genesis_frame_equals_gpgx_dump_byte_for_byte(rom, core, tmp_path: Path):
+    """A lightening-force recording's frames against ppu's gpgx-dump.sh run from the
+    recording's start state, saved raw from our fork (docs/dump.md, "Checks"). The first run
+    builds ppu's upstream core, which takes minutes."""
+    script = ppu_dir() / "tools" / "dump" / "gpgx-frame" / "gpgx-dump.sh"
+    content, library = rom("lightening-force"), core("lightening-force")
+    data = library.parent.parent
+    config = _native.GameConfig.load(GAMES_DIR / "lightening-force" / "game.toml")
+    start = 1 << 3  # the Start button (docs/actions.md)
+    game = _native.Core(library, content, data / "system", config.core_options,
+                        config.settle_frames, 1, 1, None, 0, "area", False, False)  # fmt: skip
+    try:
+        # Past the title into the first stage.
+        game.run_inputs([(0, 400), (start, 5), (0, 200), (start, 5), (0, 200), (start, 5),
+                         (0, 300), (start, 5), (0, 300), (start, 5), (0, 400)])  # fmt: skip
+        state = tmp_path / "start.state"
+        state.write_bytes(game.serialize())
+        game.start_recording(tmp_path / "rec.gthrec", config, "lightening-force", None,
+                             "scripted", "test", "CC0-1.0", 10)  # fmt: skip
+        game.run_inputs([(0, 20)])
+        recording = game.finish_recording()
+    finally:
+        game.close()
+    assert recording is not None
+    for frame in (1, 20):
+        ours, theirs = tmp_path / f"ours{frame}", tmp_path / f"theirs{frame}"
+        dump.dump_replay(recording, frame, ours, data, rom_dir=content.parent,
+                         core_path=library)  # fmt: skip
+        subprocess.run([script, content, state, str(frame), theirs], check=True)
+        for name in ("vram.bin", "cram.bin", "vsram.bin", "registers.bin", "screenshot.png"):
+            assert (ours / name).read_bytes() == (theirs / name).read_bytes(), (frame, name)

@@ -35,6 +35,8 @@ Headless libretro cores behind a Python gymnasium environment, with all per-fram
 - [docs/metrics.md](docs/metrics.md): `gtharness.metrics`, aggregates over evaluation runs
   (normalised scores, IQM, optimality gap, probability of improvement, stratified-bootstrap
   intervals) and what counts as a run. Read before aggregating or comparing results.
+- [docs/dump.md](docs/dump.md): `gth dump`, one frame's video memory, registers and
+  screenshot in ppu's dump formats (Genesis, PCE), the PCE framing and its checks.
 - [docs/performance.md](docs/performance.md): `gth bench` (speed, savestates, determinism on
   real cores), the measured numbers per machine and the P5 batching decision.
 
