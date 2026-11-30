@@ -31,21 +31,15 @@ x86_64-pc-windows-msvc = "e9971c1c249fddda5069e3308be8486185b21e5faad857c6a87a63
 x86_64-unknown-linux-gnu = "76987d364b3cae02b1b32afdb3a1698905e4835ad88635a15c0e2c97dd49e057"
 
 [cores.genesis_plus_gx]
-repo = "https://github.com/libretro/Genesis-Plus-GX"
-commit = "b9c2316441978d4015ba30e9a95d9b0e6f8ee981"
-library_version = "v1.7.4 b9c2316"
+repo = "https://github.com/zach-youssef/Genesis-Plus-GX"
+commit = "b2b490f0746424071bc6394e8c316c9a71dbd32d"
+library_version = "v1.7.4 b2b490f"
 
 [cores.genesis_plus_gx.artifacts]
-aarch64-apple-darwin = "06388d4f36371c1891bae46fb31e5da3b5f0a8c4cf7329408a6d6e5304b64f37"
-x86_64-pc-windows-msvc = "f8e6b9b6b269854a73213f97dc9a33a97198adf3300a2f38e146f2e5debcd40f"
-x86_64-unknown-linux-gnu = "61a2d10f0106ebbc4bda0ed083ccfcc8c13b92155e6238060ef6a921f817e017"
 
 [cores.mednafen_pce_fast]
-repo = "https://github.com/libretro/beetle-pce-fast-libretro"
-commit = "2de1ce1c3f237b161c126c54ba407990bb86d1e9"
-library_version = "v1.31.0.0 2de1ce1"
+repo = "https://github.com/zach-youssef/beetle-pce-fast-libretro"
+commit = "2696b350c9bcb04a8cfd0297d4dd10b99e3edaec"
+library_version = "v1.31.0.0 2696b35"
 
 [cores.mednafen_pce_fast.artifacts]
-aarch64-apple-darwin = "5a704965a6340fe6658f1ffe99e2df937dd5f8a363aa18113f061260ab6829d3"
-x86_64-pc-windows-msvc = "43d9860fba06e2eaffac9e5ce5304b189b6fdb9b16d66549f0a2ea9f04b4ba0e"
-x86_64-unknown-linux-gnu = "a73ea44a4595ce6d25750768a7fe7e31a10ce58420583a27cb5aac83991e8b23"

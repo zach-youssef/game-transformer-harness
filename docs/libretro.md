@@ -119,6 +119,46 @@ depend on what ran before it. Settle frames aren't counted in `frames_run` or
 load. `settle_frames_run_unseen_after_every_load` (crates/gth-core/tests/testcore.rs) checks
 this on the test core's lag option, at load, on reset and on `unserialize`.
 
+### Private memory ids
+
+Our Genesis Plus GX and PCE Fast forks (docs/cores.md, "Forks") expose a frame's video state
+through `retro_get_memory_data`, read with `Core::memory(id)` like any core memory (any `u32`
+id reaches the core; `None` when it returns `NULL` or size 0). `libretro.h` gives the standard
+ids the low byte (`RETRO_MEMORY_MASK`) and leaves the rest to cores, so the private ids are
+`0x4754xxxx` ("GT"), unique across both cores. Each is a read-only view of the core's own
+storage, or a copy the core makes outside its serialize path: none is in a savestate, so
+state sizes and contents are the same as upstream's. Don't write through them. "Host order"
+is little-endian on every platform the harness builds for.
+
+Genesis Plus GX (`genesis_plus_gx`):
+
+| Id | Name | Bytes | Contents |
+|---|---|---|---|
+| `RETRO_MEMORY_VIDEO_RAM` (3) | `vram` | 65536 | VDP VRAM as 32768 host-order u16 words, so each word's bytes are swapped relative to the VDP's big-endian view (VDP byte `a` is at `a ^ 1`) |
+| `0x47540010` | `reg` | 32 | VDP registers by number, one byte each: 0-23 are the VDP's, 24-31 unused |
+| `0x47540011` | `cram` | 128 | CRAM as 64 host-order u16, **packed** as the core keeps it, not the VDP's bus format: 9 bits `BBBGGGRRR` (bits 8-6 blue, 5-3 green, 2-0 red). The bus word `0000BBB0GGG0RRR0` is `((p & 0x1C0) << 3) \| ((p & 0x38) << 2) \| ((p & 7) << 1)`; convert in the reader, not the core |
+| `0x47540012` | `vsram` | 80 | VSRAM's 40 used entries as host-order u16, 11 bits each |
+| `0x47540018` | `word_ram_2m` | 262144 | Mega-CD word RAM in 2M mode (`scd.word_ram_2M`), host-order u16 words |
+| `0x47540019` | `word_ram_1m` | 262144 | Mega-CD word RAM in 1M mode (`scd.word_ram`): bank 0's 128 KB, then bank 1's, host-order u16 words. Which of the two ids holds current data follows the mode bit (`$FF8002` bit 2, `MODE`) |
+| `0x4754001A` | `scd_regs` | 512 | the Mega-CD gate array's registers (`scd.regs`, `$FF8000`-`$FF81FF`) as 256 host-order u16 |
+| `0x4754001B` | `gfx_state` | 28 | the graphics ASIC's state as `gfx_context_save()` writes it into a savestate, host-order: `cycles` u32, `cyclesPerLine` u32, `dotMask` u32, `stampShift` u8, `mapShift` u8, `bufferOffset` u16, `bufferStart` u32, then `tracePtr` and `mapPtr` as u32 byte offsets into `word_ram_2m`. Refreshed at the end of every `retro_run` and on every read, so it is current after a savestate load too. Before the ASIC first runs, its pointers are unset and their offsets meaningless |
+
+The four Mega-CD ids are `NULL` (size 0) unless the core emulates the Mega-CD
+(`system_hw == SYSTEM_MCD`: a CD image, or a cartridge with the Mega-CD add-on option), so a
+cartridge game has none of them.
+
+PCE Fast (`mednafen_pce_fast`), all `NULL` (size 0) before a game is loaded:
+
+| Id | Name | Bytes | Contents |
+|---|---|---|---|
+| `RETRO_MEMORY_VIDEO_RAM` (3) | `vram` | 65536 | VDC VRAM as 32768 host-order u16 words (VDC word address `w` is bytes `2w`, `2w + 1`); upstream exposes it too |
+| `0x47540020` | `sat` | 512 | the VDC's sprite attribute table (`vdc->SAT`, the copy the VRAM-SAT DMA fills from `SATB`) as 256 host-order u16: per sprite Y, X, pattern, attributes |
+| `0x47540021` | `palette` | 1024 | the VCE colour table as 512 host-order u16, 9 bits `GGGRRRBBB` (bits 8-6 green, 5-3 red, 2-0 blue): entries 0-255 background, 256-511 sprites |
+| `0x47540022` | `registers` | 48 | packed on every read, host-order: `0x00` 20 u16, VDC registers `0x00`-`0x13` by number (`MAWR`, `MARR`, `0x02` the VRAM read buffer `VRR`, `0x03`/`0x04` 0, `CR`, `RCR`, `BXR`, `BYR`, `MWR`, `HSR`, `HDR`, `VSR`, `VDR`, `VCR`, `DCR`, `SOUR`, `DESR`, `LENR`, `SATB`); `0x28` u8 the VDC address register (low 5 bits); `0x29` u8 the VDC status; `0x2A` u8 the VCE control register as written; `0x2B` 0; `0x2C` u16 the VCE colour table address; `0x2E` u16 0 |
+
+The ids hold the known patterns of ppu's free test ROMs (`genesis-test-rom.rkt`'s output and
+`pce-test.s`, built locally and never committed: docs/roms.md).
+
 ## Test core
 
 `crates/gth-testcore` is a deterministic libretro core (a `cdylib`) that stands in for real

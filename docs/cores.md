@@ -17,9 +17,9 @@ history brings in commits whose tree isn't the libretro port (FBNeo's `301a167` 
 
 | Core | Games | Repository | Commit | Date | Subject |
 |---|---|---|---|---|---|
-| `mednafen_pce_fast` | Gunhed | libretro/beetle-pce-fast-libretro | `2de1ce1c3f237b161c126c54ba407990bb86d1e9` | 2026-10-30 | Fetch translations & Recreate libretro_core_options_intl.h |
+| `mednafen_pce_fast` | Gunhed | zach-youssef/beetle-pce-fast-libretro (`gth`) | `2696b350c9bcb04a8cfd0297d4dd10b99e3edaec` | 2026-11-29 | libretro: expose VDC and VCE video state as read-only memory ids |
 | `fceumm` | Zanac | libretro/libretro-fceumm | `e0f3086a8104f8fbbe49a2615b10401504a9533f` | 2026-11-02 | libretro: send path checks through the frontend VFS (#660) |
-| `genesis_plus_gx` | Lightening Force | libretro/Genesis-Plus-GX | `b9c2316441978d4015ba30e9a95d9b0e6f8ee981` | 2026-11-09 | libretro: define ALIGN_LONG for 32-bit ARM unix builds (#415) |
+| `genesis_plus_gx` | Lightening Force | zach-youssef/Genesis-Plus-GX (`gth`) | `b2b490f0746424071bc6394e8c316c9a71dbd32d` | 2026-11-29 | libretro: expose VDP and Mega-CD video state as read-only memory ids |
 | `ale` | Atari 2600 games ALE supports | zach-youssef/Arcade-Learning-Environment (`ale-core`) | `ef6d7ffe2159cd2e3a7d28891961ec17a12730d4` | 2026-11-27 | Build and test the libretro core in CI on Linux, macOS and Windows |
 | `fbneo` | Battle Garegga, Ketsui, DoDonPachi III / Dai-Ou-Jou Black Label, Gunbird, Strikers 1945 | zach-youssef/FBNeo (`gth`) | `59f86201af09f3dba8e189e11bbfb80e59af2201` | 2026-11-28 | psikyo: record which sprite or layer drew each pixel in an owner plane |
 
@@ -39,6 +39,13 @@ Mega Drive driver): the sound chips' wrappers `burn_md2612` (`9064755`), `burn_y
 Two expose the named state areas the sprite labels are read from (`8ece753`,
 `9ee23cb`), and the last writes the Psikyo owner plane the sprite masks are read from
 (`59f8620`: Forks, below).
+
+Genesis Plus GX's and PCE Fast's pins are the heads of branch `gth` of our forks: upstream's
+`b9c2316441978d4015ba30e9a95d9b0e6f8ee981` (2026-11-09, "libretro: define ALIGN_LONG for
+32-bit ARM unix builds (#415)") and `2de1ce1c3f237b161c126c54ba407990bb86d1e9` (2026-10-30,
+"Fetch translations & Recreate libretro_core_options_intl.h"), the upstream pins before the
+forks, each with one commit that exposes the core's video state as memory ids (Forks,
+below).
 
 ALE's pin is the head of branch `ale-core` of our fork: ALE's release `v0.12.1`
 (`8a8fafb1`, 2026-08-16) rather than the rule above, since ale-py (the Python package the
@@ -169,6 +176,19 @@ upstream. Anything else (a build flag, a Makefile quirk) is a `case` in the buil
   state-identical (checked on Gunbird and Strikers 1945, 120 frames after a load in a fresh
   process), and the state's size is unchanged. The write costs about 20 µs per emulated
   Gunbird frame (docs/performance.md, "Sprite masks cost").
+- Genesis Plus GX's fork (`b2b490f`) and PCE Fast's (`2696b35`) expose a frame's video
+  state through `retro_get_memory_data`: VRAM as `RETRO_MEMORY_VIDEO_RAM` and private ids
+  `0x4754xxxx` for the rest (Genesis: VDP registers, CRAM, VSRAM and the Mega-CD's word RAM,
+  gate-array registers and graphics ASIC state; PCE: the SAT, the VCE palette and the
+  VDC/VCE registers), each id's layout and byte order in docs/libretro.md ("Private memory
+  ids"). They are views of the core's storage, or copies made outside the serialize path, so
+  savestates are unchanged: frames, RAM and the state's size and contents match the upstream
+  pins' builds, and a state saved by an upstream build loads in the fork's and continues
+  frame- and RAM-identical (checked on Gunhed and Lightening Force for 3000 frames of random
+  input and 1500 after a load, in fresh processes). Genesis Plus GX's states also hold
+  host pointers, so two processes' states of the same frame differ in those words, with the
+  upstream build too. `libretro/libretro.c` in Genesis Plus GX has CRLF line endings (as
+  FBNeo's files, above).
 - ALE's fork (`zach-youssef/Arcade-Learning-Environment`, branch `ale-core`) adds the libretro
   core ALE doesn't have (`libretro/ale_libretro.cpp`; its README describes the core): one
   frame of ALE's `act()` per `retro_run`, the RetroPad's d-pad and B mapped to ALE's 18
