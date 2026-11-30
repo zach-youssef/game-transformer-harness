@@ -1,0 +1,27 @@
+# Truxton (Genesis, World; Tatsujin), Toaplan. Capture-ready entry for X4 (docs/games.md):
+# only [content] is final (the hashes of the user's dump: size and SHA-1 from
+# ~/roms/manifest.md, CRC-32 from the file) and the core, orientation and the shot
+# and bomb buttons (checked in-game by tests/test_truxton_md.py: RetroPad A is the Genesis
+# C button, which fires, and RetroPad B the Genesis B button, which drops the bomb). The
+# [reset] script and `terminate` are stubs, and there is no [ram] or sprite_hw: they come
+# with the RL/BC work.
+
+core = "genesis_plus_gx"
+settle_frames = 0
+orientation = 0           # the Genesis picture is horizontal (the game scrolls vertically)
+
+[content]
+file = "Tatsujin ~ Truxton (World).md"
+size = 524288
+sha1 = "90039844478e7cb99951fdff1979c3bda04d080a"
+crc32 = "5bd0882d"
+
+[buttons]
+a = "shot"
+b = "bomb"
+
+[reset]
+script = [{ press = [], frames = 1 }]   # stub
+
+[episode]
+terminate = "0"           # stub: never ends
