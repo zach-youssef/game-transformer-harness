@@ -21,7 +21,7 @@ permissions:
 
 env:
   # The Linux floors (docs/cores.md, "Linux builds"): the glibc and libstdc++ (GLIBCXX) of the
-  # image the matrices below pin as ubuntu-24.04.
+  # image the matrices below pin as ubuntu-24.04. cores.lock's `build` must say the same.
   GLIBC_FLOOR: '2.39'
   GLIBCXX_FLOOR: '3.4.33'
 
@@ -34,6 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
+      build: ${{ steps.plan.outputs.build }}
       cores: ${{ steps.plan.outputs.cores }}
       released: ${{ steps.plan.outputs.released }}
     steps:
@@ -45,8 +46,11 @@ jobs:
         run: |
           plan=$(uv run --locked gth cores plan)
           tag=$(jq -r .tag <<<"$plan")
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "cores=$(jq -c '[.cores[] | {name, repo, commit}]' <<<"$plan")" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=$tag"
+            echo "build=$(jq -r .build <<<"$plan")"
+            echo "cores=$(jq -c '[.cores[] | {name, repo, commit}]' <<<"$plan")"
+          } >> "$GITHUB_OUTPUT"
           # A tag's release is built once (docs/cores.md): on main, an existing one is checked
           # with `gth cores fetch` instead of rebuilt.
           if [ "$GITHUB_REF" = refs/heads/main ] && gh release view "$tag" >/dev/null 2>&1; then
@@ -102,9 +106,15 @@ jobs:
         shell: bash
         run: scripts/build-core.sh "$NAME" "$REPO" "$COMMIT" "$PLATFORM" build
 
-      # Linux cores must not need more than the floors (docs/cores.md).
+      # The image and floor must be the build cores.lock's tag was made for, and the cores must
+      # not need more than the floors (docs/cores.md).
       - if: matrix.platform == 'unix'
-        run: scripts/check-glibc.sh "$GLIBC_FLOOR" "$GLIBCXX_FLOOR" build/"$NAME"_libretro.*
+        env:
+          WANT: ${{ needs.plan.outputs.build }}
+        run: |
+          [ "$WANT" = "${{ matrix.os }}/glibc-$GLIBC_FLOOR" ] \
+            || { echo "cores.lock build is $WANT: set it to ${{ matrix.os }}/glibc-$GLIBC_FLOOR" >&2; exit 1; }
+          scripts/check-glibc.sh "$GLIBC_FLOOR" "$GLIBCXX_FLOOR" build/"$NAME"_libretro.*
 
       - uses: actions/upload-artifact@v7
         with:
@@ -116,7 +126,7 @@ jobs:
   # its platform and checks its library_version. (A Windows DLL that imports MinGW's runtime
   # already failed its build: the runner has MinGW on PATH, so it would load here.)
   check:
-    needs: build
+    needs: [plan, build]
     name: check (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -134,6 +144,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+      - name: The floor image is the one cores.lock names
+        if: matrix.os == 'ubuntu-24.04'
+        env:
+          WANT: ${{ needs.plan.outputs.build }}
+        run: |
+          [ "$WANT" = "ubuntu-24.04/glibc-$GLIBC_FLOOR" ] \
+            || { echo "cores.lock build is $WANT, not ubuntu-24.04/glibc-$GLIBC_FLOOR" >&2; exit 1; }
       - uses: ./.github/actions/harness
       - uses: actions/download-artifact@v8
         with:

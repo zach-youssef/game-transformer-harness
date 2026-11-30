@@ -2,7 +2,7 @@
 
 The harness runs libretro cores built from pinned commits: upstream's, or for a core the
 harness needs changes in, a commit on a branch of our fork of it (Forks, below).
-`cores.lock` (repo root, schema in docs/games.md) pins each core's repository, commit, the
+`cores.lock` (repo root, schema in docs/games.md) pins the Linux build environment and each core's repository, commit, the
 `library_version` the build reports and the SHA-256 of each platform's build. The cores
 workflow builds them; `gth cores fetch` puts this platform's builds in a data directory and
 checks them.
@@ -271,9 +271,9 @@ didn't), which is why the protocol states one. The Atari presets chain, as ALE v
 `.github/workflows/cores.yml` runs on a push that changes `cores.lock`, the build script, the
 workflow or its setup action, and on manual dispatch:
 
-1. `plan`: `gth cores plan` prints the release tag and each core's source. The tag is
-   `cores-` and 16 hex digits of a SHA-256 over every core's name, repository and commit, so
-   writing the hashes into the lock keeps it.
+1. `plan`: `gth cores plan` prints the release tag, the `build` environment and each core's
+   source. The tag is `cores-` and 16 hex digits of a SHA-256 over `build` and every core's
+   name, repository and commit, so writing the hashes into the lock keeps it.
 2. `build`: every core on macos-latest (arm64), ubuntu-24.04 and windows-latest, each
    uploaded as the workflow artifact `core-<target>-<name>`. Each Linux build also runs
    `scripts/check-glibc.sh`, which fails when it needs a glibc newer than the floor (below).
@@ -305,7 +305,10 @@ It is ubuntu-24.04 (glibc 2.39, libstdc++ GLIBCXX_3.4.33), so the **glibc floor 
 cores load on any distribution at least that new. ubuntu-22.04 (glibc 2.35) would lower the
 floor, but no build has tried it.
 
-- The `GLIBC_FLOOR` in the workflow and the image move together.
+- `build` in `cores.lock` names the environment, `<image>/glibc-<floor>` (now
+  `ubuntu-24.04/glibc-2.39`), and is part of the release tag, so changing the image publishes a
+  fresh release on the next cores run on main. It is required. The workflow fails when its
+  `unix` image or `GLIBC_FLOOR` differs from it, so the three move together.
 - `scripts/check-glibc.sh <glibc floor> <GLIBCXX floor> <core.so>...` runs in the `build` job
   before the upload. It lists each core's undefined symbols with `objdump -T` and fails on a
   `GLIBC_` or `GLIBCXX_` version above its floor, and also on a missing file, a missing or
