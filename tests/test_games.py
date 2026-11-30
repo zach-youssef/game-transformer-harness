@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from gtharness import _native
+from gtharness import _native, cores
 from gtharness.env import GAMES_DIR, RetroEnv, core_library
 from gtharness.errors import ConfigError, CoreLoadError
 from gtharness.rewards import score_delta
@@ -94,7 +94,10 @@ def test_core_fixture_skips_without_the_pinned_core(core, tmp_path: Path):
     library = core_library(tmp_path, "mednafen_pce_fast")
     library.parent.mkdir()
     library.write_bytes(b"not the pinned build")
-    with pytest.raises(pytest.skip.Exception, match=r"isn.t the build cores\.lock pins"):
+    # Between a pin's bump and its release the lock has no hash for this platform yet.
+    pinned = cores.TARGET in _native.CoresLock.load(cores.LOCK).artifacts("mednafen_pce_fast")
+    reason = r"isn.t the build cores\.lock pins" if pinned else r"cores\.lock pins no .* build"
+    with pytest.raises(pytest.skip.Exception, match=reason):
         core("gunhed", tmp_path)
 
 
