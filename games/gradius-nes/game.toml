@@ -1,0 +1,28 @@
+# Gradius (NES, USA), Konami. Capture-ready entry for X4 (docs/games.md): only [content] is
+# final (the hashes of the user's dump, an iNES file: size and SHA-1 from ~/roms/manifest.md,
+# CRC-32 from the file) and the core, orientation and buttons (checked in-game by
+# tests/test_gradius_nes.py). The [reset] script and `terminate` are stubs, and there is no
+# [ram] or sprite_hw: they come with the RL/BC work.
+
+core = "fceumm"
+settle_frames = 0
+orientation = 0           # the NES picture is horizontal (the game scrolls horizontally)
+
+[content]
+file = "Gradius (USA).nes"
+size = 65552
+sha1 = "92645fe142861c3d3fda209bb906ad2b0e353988"
+crc32 = "54f1af1f"
+
+# fceumm maps RetroPad B to the NES B button and A to A. A fires the shot and the missile;
+# B activates the highlighted power-up on the meter (it does nothing before a capsule is
+# collected).
+[buttons]
+a = "shot"
+b = "aux1"                # the power-up select
+
+[reset]
+script = [{ press = [], frames = 1 }]   # stub
+
+[episode]
+terminate = "0"           # stub: never ends
