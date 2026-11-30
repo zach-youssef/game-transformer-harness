@@ -57,6 +57,22 @@ const OWNER_SQUARE: u16 = 0xFF00;
 const OWNER_BUTTONS: u16 = 0xFF01;
 /// Magenta: red 0xFF, which the background never has, and green 0, which no button cell has.
 const MARKER_COLOUR: u32 = 0x00FF_00FF;
+/// Core option `gth_testcore_video`, read at load: fake video memory under our Genesis Plus
+/// GX or PCE Fast fork's memory ids (docs/libretro.md, "Private memory ids"), for `gth dump`.
+const VIDEO_KEY: &CStr = c"gth_testcore_video";
+/// Core option `gth_testcore_initial_scanline`: stands in for PCE Fast's
+/// `pce_fast_initial_scanline`, which `gth dump` reads to place the frame's rows. The frame
+/// stays 320x240 whatever its value.
+const INITIAL_SCANLINE_KEY: &CStr = c"gth_testcore_initial_scanline";
+const GENESIS_REG: c_uint = 0x4754_0010;
+const GENESIS_CRAM: c_uint = 0x4754_0011;
+const GENESIS_VSRAM: c_uint = 0x4754_0012;
+const PCE_SAT: c_uint = 0x4754_0020;
+const PCE_PALETTE: c_uint = 0x4754_0021;
+const PCE_REGISTERS: c_uint = 0x4754_0022;
+/// Bytes of VRAM, the same under both systems.
+const VRAM_SIZE: usize = 0x10000;
+
 const VERSION: &CStr =
     match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
         Ok(version) => version,
@@ -135,7 +151,164 @@ struct Game {
     /// Who drew each pixel of the last drawn frame (`OWNER_*`, or 1 + a marker's index),
     /// exposed with `sprites_on`; boxed, as the sprite list is, so the area stays put.
     owner: Box<[u16]>,
+    /// The fake video memory of `gth_testcore_video`, if on; derived from the frame number.
+    video: Option<Video>,
     pixels: Vec<u32>,
+}
+
+/// `gth_testcore_video`: which fork's memory ids the core fakes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoSystem {
+    Off,
+    Genesis,
+    Pce,
+}
+
+/// Fake video memory: each area by its memory id. Boxed slices that are never reallocated, so
+/// the pointers handed to the host stay put until `retro_unload_game`.
+struct Video {
+    system: VideoSystem,
+    areas: Vec<(c_uint, Box<[u8]>)>,
+}
+
+/// Writes host-order u16 `value` at word `index` of `area`.
+fn put_word(area: &mut [u8], index: usize, value: u16) {
+    area[2 * index..2 * index + 2].copy_from_slice(&value.to_ne_bytes());
+}
+
+impl Video {
+    fn new(system: VideoSystem) -> Option<Self> {
+        let sizes: &[(c_uint, usize)] = match system {
+            VideoSystem::Off => return None,
+            VideoSystem::Genesis => &[
+                (RETRO_MEMORY_VIDEO_RAM, VRAM_SIZE),
+                (GENESIS_REG, 32),
+                (GENESIS_CRAM, 128),
+                (GENESIS_VSRAM, 80),
+            ],
+            VideoSystem::Pce => &[
+                (RETRO_MEMORY_VIDEO_RAM, VRAM_SIZE),
+                (PCE_SAT, 512),
+                (PCE_PALETTE, 1024),
+                (PCE_REGISTERS, 48),
+            ],
+        };
+        let areas = sizes
+            .iter()
+            .map(|&(id, size)| (id, vec![0; size].into_boxed_slice()))
+            .collect();
+        Some(Video { system, areas })
+    }
+
+    fn area(&mut self, id: c_uint) -> &mut [u8] {
+        let (_, area) = (self.areas.iter_mut())
+            .find(|(area_id, _)| *area_id == id)
+            .expect("an id of this system");
+        area
+    }
+
+    /// Fills the areas from frame number `frame` (docs/libretro.md, "Test core"), so they
+    /// follow from what savestates hold.
+    fn fill(&mut self, frame: u64) {
+        let n = frame as u16;
+        let odd = !frame.is_multiple_of(2);
+        // Up to 8 sprites, all on screen.
+        let sprites = 1 + (frame % 8) as usize;
+        let system = self.system;
+        let vram = self.area(RETRO_MEMORY_VIDEO_RAM);
+        for w in 0..VRAM_SIZE / 2 {
+            put_word(vram, w, (w as u16).wrapping_add(n));
+        }
+        match system {
+            VideoSystem::Off => {}
+            VideoSystem::Genesis => {
+                // The sprite table at VDP $F000 (register 5 = $78), 2x2 cells each, linked.
+                for i in 0..sprites {
+                    let link = if i + 1 < sprites { i as u16 + 1 } else { 0 };
+                    let at = 0xF000 / 2 + 4 * i;
+                    put_word(vram, at, 128 + 16 * i as u16);
+                    put_word(vram, at + 1, 0x0500 | link);
+                    put_word(vram, at + 2, i as u16);
+                    put_word(vram, at + 3, 128 + 16 * i as u16);
+                }
+                let reg = self.area(GENESIS_REG);
+                reg.fill(0);
+                // Register 0 bit 4 (H interrupt) on odd frames; register 11 cycles the hscroll
+                // mode; register 12 is H32 every third frame, else H40; register 18 sets a
+                // window on even frames.
+                reg[..19].copy_from_slice(&[
+                    0x04 | if odd { 0x10 } else { 0 },
+                    0x74,
+                    0x30,
+                    0x2C,
+                    0x07,
+                    0x78,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0xFF,
+                    (frame % 4) as u8,
+                    if frame.is_multiple_of(3) { 0 } else { 0x81 },
+                    0x3F,
+                    0,
+                    0x02,
+                    0x01,
+                    0,
+                    if odd { 0 } else { 0x05 },
+                ]);
+                let cram = self.area(GENESIS_CRAM);
+                for i in 0..64 {
+                    put_word(cram, i, (i as u16 * 7).wrapping_add(n) & 0x1FF);
+                }
+                // All 16 bits, as the core stores them.
+                let vsram = self.area(GENESIS_VSRAM);
+                for i in 0..40 {
+                    put_word(vsram, i, (i as u16).wrapping_mul(0x1234).wrapping_add(n));
+                }
+            }
+            VideoSystem::Pce => {
+                let sat = self.area(PCE_SAT);
+                sat.fill(0);
+                // 16x16 sprites: Y, X, pattern, attributes.
+                for i in 0..sprites {
+                    put_word(sat, 4 * i, 64 + 16 * i as u16);
+                    put_word(sat, 4 * i + 1, 32 + 16 * i as u16);
+                    put_word(sat, 4 * i + 2, 2 * i as u16);
+                }
+                let palette = self.area(PCE_PALETTE);
+                for i in 0..512 {
+                    put_word(palette, i, (i as u16 * 5).wrapping_add(n) & 0x1FF);
+                }
+                let registers = self.area(PCE_REGISTERS);
+                registers.fill(0);
+                // CR: background, sprites and the vertical blank interrupt, with the RCR
+                // interrupt (bit 2) on odd frames. VSR $0F02 and VDR $EF: 240 lines from
+                // VDC line 17; HDR $1F: 256 pixels.
+                let vdc: [(usize, u16); 13] = [
+                    (0x05, 0x00C8 | if odd { 0x0004 } else { 0 }),
+                    (0x06, 0x0080),
+                    (0x07, n & 0x3FF),
+                    (0x08, n.wrapping_mul(2) & 0x1FF),
+                    (0x09, 0x0010),
+                    (0x0A, 0x0202),
+                    (0x0B, 0x031F),
+                    (0x0C, 0x0F02),
+                    (0x0D, 0x00EF),
+                    (0x0E, 0x0004),
+                    (0x0F, 0x0010),
+                    (0x12, 0x0000),
+                    (0x13, 0x7F00),
+                ];
+                for (register, value) in vdc {
+                    put_word(registers, register, value);
+                }
+                registers[0x28] = 0x05;
+                registers[0x29] = 0x20;
+                registers[0x2A] = 0x00;
+            }
+        }
+    }
 }
 
 impl Game {
@@ -155,6 +328,7 @@ impl Game {
             sprites: Box::new([0; SPRITES_SIZE]),
             drawn: Box::new([0; SPRITES_SIZE]),
             owner: vec![OWNER_BACKDROP; WIDTH * HEIGHT].into_boxed_slice(),
+            video: Video::new(options.video),
             pixels: vec![0; WIDTH * HEIGHT],
         };
         game.reset();
@@ -192,6 +366,13 @@ impl Game {
         self.x = ((WIDTH - SQUARE) / 2) as i32;
         self.y = ((HEIGHT - SQUARE) / 2) as i32;
         self.buffer_sprites();
+        self.fill_video();
+    }
+
+    fn fill_video(&mut self) {
+        if let Some(video) = &mut self.video {
+            video.fill(self.frame);
+        }
     }
 
     fn update(&mut self, buttons: u16) {
@@ -295,6 +476,7 @@ impl Game {
         self.rng = u32::from_le_bytes(*rng);
         *self.ram = *ram;
         self.buffer_sprites();
+        self.fill_video();
         Some(())
     }
 }
@@ -343,6 +525,7 @@ struct Options {
     dupe: bool,
     lag: bool,
     sprites: SpriteList,
+    video: VideoSystem,
 }
 
 /// `gth_testcore_sprites`: no sprite list, or which list the area interface exposes.
@@ -372,7 +555,7 @@ fn read_option(key: &CStr) -> Option<&'static [u8]> {
     Some(unsafe { CStr::from_ptr(variable.value) }.to_bytes())
 }
 
-/// The options, with the defaults (step 2, dupe, lag and sprites off) for any the host
+/// The options, with the defaults (step 2, dupe, lag, sprites and video off) for any the host
 /// doesn't have. Dupe is also off if the host can't repeat frames (`GET_CAN_DUPE`).
 fn read_options() -> Options {
     let step = match read_option(STEP_KEY) {
@@ -391,11 +574,17 @@ fn read_options() -> Options {
         Some(b"after") => SpriteList::Drawn,
         _ => SpriteList::Off,
     };
+    let video = match read_option(VIDEO_KEY) {
+        Some(b"genesis") => VideoSystem::Genesis,
+        Some(b"pce") => VideoSystem::Pce,
+        _ => VideoSystem::Off,
+    };
     Options {
         step,
         dupe,
         lag,
         sprites,
+        video,
     }
 }
 
@@ -427,6 +616,14 @@ pub unsafe extern "C" fn retro_set_environment(callback: retro_environment_t) {
             value: c"Draw a buffered sprite list and expose it as a named area: the list the next \
                      frame draws (on) or the one the last frame drew (after); off|on|after"
                 .as_ptr(),
+        },
+        retro_variable {
+            key: VIDEO_KEY.as_ptr(),
+            value: c"Fake video memory under a fork's memory ids; off|genesis|pce".as_ptr(),
+        },
+        retro_variable {
+            key: INITIAL_SCANLINE_KEY.as_ptr(),
+            value: c"PCE Fast's initial scanline, for gth dump; 3|0".as_ptr(),
         },
         retro_variable {
             key: std::ptr::null(),
@@ -559,6 +756,7 @@ pub extern "C" fn retro_run() {
         };
         game.previous = (game.frame & 0x7F) as u8;
         game.buffer_sprites();
+        game.fill_video();
         pixels
     };
     if let Some(video) = callbacks.video {
@@ -729,21 +927,31 @@ pub extern "C" fn retro_get_region() -> c_uint {
     RETRO_REGION_NTSC
 }
 
-/// System RAM (`RETRO_MEMORY_SYSTEM_RAM`) while a game is loaded, else null.
+/// A loaded game's memory `id`: system RAM, or with `gth_testcore_video` the fake video
+/// memory's areas.
+fn memory(game: &mut Game, id: c_uint) -> Option<&mut [u8]> {
+    if id == RETRO_MEMORY_SYSTEM_RAM {
+        return Some(&mut game.ram[..]);
+    }
+    let video = game.video.as_mut()?;
+    let (_, area) = video.areas.iter_mut().find(|(area_id, _)| *area_id == id)?;
+    Some(area)
+}
+
+/// System RAM (`RETRO_MEMORY_SYSTEM_RAM`) and the fake video memory's areas while a game is
+/// loaded, else null. Every area is boxed, so it stays put until `retro_unload_game`.
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_get_memory_data(id: c_uint) -> *mut c_void {
-    match lock(&GAME).as_mut() {
-        Some(game) if id == RETRO_MEMORY_SYSTEM_RAM => game.ram.as_mut_ptr().cast(),
-        _ => std::ptr::null_mut(),
-    }
+    let mut guard = lock(&GAME);
+    let area = guard.as_mut().and_then(|game| memory(game, id));
+    area.map_or(std::ptr::null_mut(), |area| area.as_mut_ptr().cast())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn retro_get_memory_size(id: c_uint) -> usize {
-    match lock(&GAME).as_ref() {
-        Some(_) if id == RETRO_MEMORY_SYSTEM_RAM => RAM_SIZE,
-        _ => 0,
-    }
+    let mut guard = lock(&GAME);
+    let area = guard.as_mut().and_then(|game| memory(game, id));
+    area.map_or(0, |area| area.len())
 }
 
 // The exports have the types the host will load them as.
