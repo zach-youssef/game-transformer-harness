@@ -215,6 +215,27 @@ upstream. Anything else (a build flag, a Makefile quirk) is a `case` in the buil
 - To try a fork commit before pushing it, pass the build script the local clone's absolute
   path as the repository (Builds, above; a relative one would resolve in the build's clone).
 
+## Master System
+
+`genesis_plus_gx` also runs Master System games (`.sms`; no `games/` entry yet, the first
+comes with J8-H5), so SMS needs no core of its own. `tests/test_sms_load.py` checks it on the
+build `cores.lock` pins (checked on macOS arm64) with a 32 KiB image the test writes itself (a Z80
+program of ours, MIT like the rest of the repo, that steps the background colour once a frame, so the repository
+holds no ROM and the test downloads none). It needs `data/cores/` from `gth cores fetch data`
+and skips without it or when it isn't the pinned build; CI fetches no cores.
+
+- `sms` is in the core's `valid_extensions`. An image with a `TMR SEGA` header loads from the
+  path with no BIOS in the system directory (the core only mentions the optional `bios_*.sms`
+  files), and `av_info` reports 256x192 (`max` 284x240) at 59.92 Hz.
+- `genesis_plus_gx_region_detect = "pal"` in `[core_options]` gives 49.70 Hz (an NTSC image
+  under `auto` gave 59.92). The PAL games' `game.toml` sets it, with the frame skip the 50 Hz
+  needs (J8-H5); how `auto` treats a real PAL cartridge's header isn't checked yet.
+- `reset()` and savestates reproduce the frames exactly. A state is 1,036,288
+  bytes for this image.
+- The fork's video-state memory ids (above) and what the core offers as `RETRO_MEMORY_SYSTEM_RAM`
+  for an SMS image aren't checked: J8-H5 does that with the first game's
+  `[ram]` table.
+
 ## ALE parity
 
 `scripts/ale_parity.py` checks the `ale` core against ale-py itself (the package the published
