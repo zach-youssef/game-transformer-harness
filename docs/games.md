@@ -229,6 +229,8 @@ process runs, so an unsettled load in a fresh process shows a cleared frame firs
 games (`ket`, `ddp3`, `ddpdojblk`) likewise hold everything in their states on the pinned
 build (the PGM driver rebuilds its palette from the loaded palette RAM) and keep 1 for the
 same dupe (`tests/test_pgm.py`).
+The PGM boards' v3021 calendar chip reads the host's clock in FBNeo's libretro build and is left as it
+is; docs/performance.md has the risk and what a game that kept the time in RAM would need.
 
 ### Content and BIOS files
 
@@ -452,7 +454,7 @@ snapshot without comparing (it drops only BCD candidates that stopped being BCD)
 lives, use pairs of savestates made just before and just after a death: a `state` step with
 the first, then one with the second and `expect = "decreased"`, once per pair.
 
-What narrows a search fastest (from `games/gunhed/searches/`):
+What narrows a search fastest (from the Gunhed, Psikyo and Zanac searches):
 
 - Put `expect` on the step that presses: a step without one rebases, so a change it causes
   (a bomb spent as the button goes down) is lost from the next comparison.
@@ -465,6 +467,22 @@ What narrows a search fastest (from `games/gunhed/searches/`):
   scripts from the reset with no savestates.
 - A copy of the variable that the HUD draws from lags it after some changes (Strikers 1945's
   score): filter `equals` at a step where the two differ, or both stay.
+- For a value that changes faster than a step (a timer, a frame counter, a scrolling
+  position), use 1-frame steps or `--watch`: sampled once a second it aliases, so its
+  `changed` or `increased` pattern is unrelated to what it does between samples. Slow values
+  like the score are fine with long steps, since a step compares only its two ends.
+- HUD digits drawn as sprites put the score's digits in OAM or sprite RAM, so an `equals`
+  search can hit those copies as well as the variable. Check a hit's neighbours and that it
+  survives a screen change (a pause or a game over) before pinning it.
+- On FBNeo (checked on the Psikyo games) a savestate holds the core's RAM verbatim, so a
+  search can find a value, and a test can poke it, by editing the bytes in
+  `core.serialize()` and loading the result (the work RAM appears once in the state; check
+  that on another core before patching). That keeps a ship alive, or holds a boss on screen, for a
+  search that needs a state play can't reach.
+- Only one core can be loaded per process (docs/architecture.md): close an environment
+  before making another, and run parallel ones in separate processes.
+- Look for the bomb stock and the boss-present flag with the score and lives; they are
+  the usual extra `[ram]` variables a shooter config needs.
 
 ### Running a search
 

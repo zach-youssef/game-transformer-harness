@@ -38,7 +38,7 @@ setting) is checked when the protocol is used, by the runner (below, "Checks bef
 | `start.reset` | `"game"` or a savestate's lowercase SHA-1 | Where an episode starts: the game config's reset (script or savestate), or a given savestate. |
 | `start.noop_max` | integer >= 0, below `max_episode_frames` (the runner needs `noop_max + frameskip` below it) | Random no-op starts. 0: none, the first observation follows the reset directly. Otherwise each episode starts with N no-op frames (no input), N drawn uniformly from 1..noop_max with the env seed. This is the convention of OpenAI baselines' `NoopResetEnv`, which implements DQN's "up to 30 no-ops" (Mnih et al. 2015, p. 6) and which IRIS and many Atari codebases copy. N counts emulated frames, as `NoopResetEnv` does (it wraps the frame-skip-free env); ALE itself has no no-op starts. |
 | `start.later_episodes` | `"reload"` or `"chain"` | How a pair of seeds' episodes after its first start. `"reload"`: from `start.reset`, as the first does, so every episode is a first episode. `"chain"`: the core's own soft reset (`retro_reset`) from wherever the last episode ended, then the game's reset script: on the ALE core that is ALE's `reset_game()`, which is how ALE v5's environments start every episode but the first (ale-py's `AtariEnv.reset` reloads the ROM only when given a seed), so an episode can start from a state the previous one left (docs/cores.md, "ALE parity"). A pair's first episode always starts from `start.reset`. No default: the two give different scores on some games. `"chain"` needs games reset by script, not a savestate. |
-| `max_episode_frames` | integer >= 1 | The cap: an episode is truncated after this many emulated frames, counted from the reset (the end of the game's reset), no-ops included. Required, so an idle policy can't run forever. |
+| `max_episode_frames` | integer >= 1 | The cap: an episode is truncated after this many emulated frames, counted from the reset (the end of the game's reset), no-ops included. The reset takes the first observation's frame, so a cap of N x frameskip frames gives N-1 steps, not N (without no-op starts: the no-ops come out of the same budget, so fewer steps). Required, so an idle policy can't run forever. |
 | `life_loss_terminal` | must be `false` | Episodes end at game over, never at a lost life (Machado et al. 2018, `machado2018revisiting` C8 in the research KB). The field is kept so the choice is visible in the text. |
 | `reward_clip` | must be `"none"` | Scores are the game's own. Papers that clip rewards clip them for training; their reported scores aren't clipped. |
 | `score_var` | a RAM variable name | The game config's RAM variable holding the score (`score` for our games). The episode's score is its value at the end, minus at the start. |
@@ -137,7 +137,8 @@ runs unless the caller says `seeds_are="sampling_seeds"`.
 `gtharness.policies.random:RandomPolicy` (`random-v1`) draws each step's flat action
 uniformly from `0..n_actions` with numpy's PCG64. That is uniform over what the actions do:
 each distinct press appears 2^k times, k the game's unmapped slots. It is the "random" of
-normalised scores and plays only the `harness` action set.
+normalised scores and plays only the `harness` action set, so an experiment under `atari_full`
+or `atari_minimal` needs its own random policy.
 
 ## Adapters
 
