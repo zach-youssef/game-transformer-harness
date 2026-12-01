@@ -23,7 +23,7 @@ from gtharness.errors import ConfigError, HarnessError
 LOCK = Path(__file__).resolve().parents[2] / "cores.lock"
 """The checkout's ``cores.lock``."""
 
-RELEASES = "https://github.com/zach-youssef/game-transformer-harness/releases/download"
+RELEASES = "https://github.com/zoey-youssef/game-transformer-harness/releases/download"
 """Where the cores workflow publishes each lock's builds, under the lock's release tag."""
 
 TARGET = _native.build_info()["target"]

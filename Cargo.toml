@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
-repository = "https://github.com/zach-youssef/game-transformer-harness"
+repository = "https://github.com/zoey-youssef/game-transformer-harness"
 publish = false
 
 [workspace.lints.rust]

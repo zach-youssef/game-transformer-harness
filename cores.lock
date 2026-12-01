@@ -3,7 +3,7 @@
 build = "ubuntu-24.04/glibc-2.39"
 
 [cores.ale]
-repo = "https://github.com/zach-youssef/Arcade-Learning-Environment"
+repo = "https://github.com/zoey-youssef/Arcade-Learning-Environment"
 commit = "ef6d7ffe2159cd2e3a7d28891961ec17a12730d4"
 library_version = "0.12.1 ef6d7ff"
 
@@ -13,7 +13,7 @@ x86_64-pc-windows-msvc = "8fd7ed066dc0ad657fda1b393eae790dee8b24079e7c0d9b794619
 x86_64-unknown-linux-gnu = "3559ad2aba348073f985717968c22fae8676cc241cd1cd9a71cdcefa0e402b22"
 
 [cores.fbneo]
-repo = "https://github.com/zach-youssef/FBNeo"
+repo = "https://github.com/zoey-youssef/FBNeo"
 commit = "59f86201af09f3dba8e189e11bbfb80e59af2201"
 library_version = "v1.0.0.03 261128 GIT59f8620"
 
@@ -33,7 +33,7 @@ x86_64-pc-windows-msvc = "ac80374445cc07fcb185cef0cd3dcde1827f9e68d9723f9b2276a6
 x86_64-unknown-linux-gnu = "3f350aad3cf20257c5667c8485b7e3fcc22ab047893e5d763de15520f293b7f0"
 
 [cores.genesis_plus_gx]
-repo = "https://github.com/zach-youssef/Genesis-Plus-GX"
+repo = "https://github.com/zoey-youssef/Genesis-Plus-GX"
 commit = "b2b490f0746424071bc6394e8c316c9a71dbd32d"
 library_version = "v1.7.4 b2b490f"
 
@@ -43,7 +43,7 @@ x86_64-pc-windows-msvc = "dca29e4243bf7e6f21609c0cc4f76d6891383cf47258c0380d7617
 x86_64-unknown-linux-gnu = "c1a0e04277e8f75139b0878d56e953a16315a13d5d4b163a5ff5ab2c64179cb5"
 
 [cores.mednafen_pce_fast]
-repo = "https://github.com/zach-youssef/beetle-pce-fast-libretro"
+repo = "https://github.com/zoey-youssef/beetle-pce-fast-libretro"
 commit = "2696b350c9bcb04a8cfd0297d4dd10b99e3edaec"
 library_version = "v1.31.0.0 2696b35"
 

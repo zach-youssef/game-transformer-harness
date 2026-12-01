@@ -17,11 +17,11 @@ history brings in commits whose tree isn't the libretro port (FBNeo's `301a167` 
 
 | Core | Games | Repository | Commit | Date | Subject |
 |---|---|---|---|---|---|
-| `mednafen_pce_fast` | Gunhed | zach-youssef/beetle-pce-fast-libretro (`gth`) | `2696b350c9bcb04a8cfd0297d4dd10b99e3edaec` | 2026-11-29 | libretro: expose VDC and VCE video state as read-only memory ids |
+| `mednafen_pce_fast` | Gunhed | zoey-youssef/beetle-pce-fast-libretro (`gth`) | `2696b350c9bcb04a8cfd0297d4dd10b99e3edaec` | 2026-11-29 | libretro: expose VDC and VCE video state as read-only memory ids |
 | `fceumm` | Zanac | libretro/libretro-fceumm | `e0f3086a8104f8fbbe49a2615b10401504a9533f` | 2026-11-02 | libretro: send path checks through the frontend VFS (#660) |
-| `genesis_plus_gx` | Lightening Force | zach-youssef/Genesis-Plus-GX (`gth`) | `b2b490f0746424071bc6394e8c316c9a71dbd32d` | 2026-11-29 | libretro: expose VDP and Mega-CD video state as read-only memory ids |
-| `ale` | Atari 2600 games ALE supports | zach-youssef/Arcade-Learning-Environment (`ale-core`) | `ef6d7ffe2159cd2e3a7d28891961ec17a12730d4` | 2026-11-27 | Build and test the libretro core in CI on Linux, macOS and Windows |
-| `fbneo` | Battle Garegga, Ketsui, DoDonPachi III / Dai-Ou-Jou Black Label, Gunbird, Strikers 1945 | zach-youssef/FBNeo (`gth`) | `59f86201af09f3dba8e189e11bbfb80e59af2201` | 2026-11-28 | psikyo: record which sprite or layer drew each pixel in an owner plane |
+| `genesis_plus_gx` | Lightening Force | zoey-youssef/Genesis-Plus-GX (`gth`) | `b2b490f0746424071bc6394e8c316c9a71dbd32d` | 2026-11-29 | libretro: expose VDP and Mega-CD video state as read-only memory ids |
+| `ale` | Atari 2600 games ALE supports | zoey-youssef/Arcade-Learning-Environment (`ale-core`) | `ef6d7ffe2159cd2e3a7d28891961ec17a12730d4` | 2026-11-27 | Build and test the libretro core in CI on Linux, macOS and Windows |
+| `fbneo` | Battle Garegga, Ketsui, DoDonPachi III / Dai-Ou-Jou Black Label, Gunbird, Strikers 1945 | zoey-youssef/FBNeo (`gth`) | `59f86201af09f3dba8e189e11bbfb80e59af2201` | 2026-11-28 | psikyo: record which sprite or layer drew each pixel in an owner plane |
 
 FBNeo's pin is the head of branch `gth` of our fork: libretro/FBNeo's
 `a836e52198aa5ce1f54be7b050e44872a1223797` (2026-11-10, "(libretro) update files", picked by
@@ -115,7 +115,7 @@ Local builds work on a Mac with the Xcode command-line tools, for example to try
 
 ```
 scripts/build-core.sh fceumm https://github.com/libretro/libretro-fceumm <commit> osx out
-scripts/build-core.sh fbneo https://github.com/zach-youssef/FBNeo <commit> osx out
+scripts/build-core.sh fbneo https://github.com/zoey-youssef/FBNeo <commit> osx out
 scripts/build-core.sh fbneo /abs/path/to/FBNeo <commit> osx out   # a local clone, unpushed
 scripts/build-core.sh ale /abs/path/to/Arcade-Learning-Environment <commit> osx out   # needs cmake
 gth cores check out          # loads every core in out/ and checks its version
@@ -135,8 +135,8 @@ importing `libwinpthread-1.dll`.
 ## Forks
 
 A change to a core that the harness needs, such as state a savestate leaves out, is a commit
-on a branch of our fork of the core on GitHub (under `zach-youssef`, keeping upstream's
-repository name, e.g. `zach-youssef/FBNeo`), and `cores.lock` pins the fork's repository and
+on a branch of our fork of the core on GitHub (under `zoey-youssef`, keeping upstream's
+repository name, e.g. `zoey-youssef/FBNeo`), and `cores.lock` pins the fork's repository and
 that commit. The changes stay in the fork; we don't send them
 upstream. Anything else (a build flag, a Makefile quirk) is a `case` in the build script.
 
@@ -191,7 +191,7 @@ upstream. Anything else (a build flag, a Makefile quirk) is a `case` in the buil
   replayer checks `library_version` (docs/recording-format.md): re-record them, as the
   emulation is the same. `libretro/libretro.c` in Genesis Plus GX has CRLF line endings (as
   FBNeo's files, above).
-- ALE's fork (`zach-youssef/Arcade-Learning-Environment`, branch `ale-core`) adds the libretro
+- ALE's fork (`zoey-youssef/Arcade-Learning-Environment`, branch `ale-core`) adds the libretro
   core ALE doesn't have (`libretro/ale_libretro.cpp`; its README describes the core): one
   frame of ALE's `act()` per `retro_run`, the RetroPad's d-pad and B mapped to ALE's 18
   actions (docs/actions.md), no sticky actions, savestates from `cloneSystemState()`, the 128
