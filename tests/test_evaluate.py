@@ -315,7 +315,10 @@ class Missing:
         open(checkpoint, "rb")
 
 class Slow:
-    """Hangs at policy seed 3, fails at 4; leaves a file per pair it starts."""
+    """Hangs at policy seed 3, fails at 4; leaves a file per pair it starts.
+
+    Seed 4 fails only once seed 3 has started, so the pool's start order can't matter.
+    """
 
     id = "slow-v1"
     checkpoint_sha256 = None
@@ -327,6 +330,10 @@ class Slow:
     def reset(self, seed, game):
         open(f"{self.started}/{self.seed}", "w").close()
         if self.seed == 4:
+            import os, time
+            deadline = time.monotonic() + 30
+            while not os.path.exists(f"{self.started}/3") and time.monotonic() < deadline:
+                time.sleep(0.01)
             raise RuntimeError("broken at seed 4")
 
     def act(self, obs):
@@ -505,7 +512,8 @@ def test_a_failing_policy_fails_the_run_without_run_json(
 def test_the_first_failure_stops_the_run_at_once(
     testcore_path: Path, testcore_data: Path, tmp_path: Path, policy_module: str
 ):
-    # Two at a time: seed 3 hangs, seed 4 fails. The failure is reported without waiting for
+    # Two at a time: seed 3 hangs, seed 4 fails once seed 3 has started (else which of them
+    # starts first is a race). The failure is reported without waiting for
     # seed 3, which is terminated, and seed 5 never starts.
     started = tmp_path / "started"
     started.mkdir()
