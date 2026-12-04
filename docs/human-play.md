@@ -17,11 +17,11 @@ The window, audio, controller and Ctrl-C crates (winit, softbuffer, cpal, gilrs,
 optional, behind the crate's default feature `desktop`, and so are the parts of the library
 that name their types: the keyboard and gilrs bindings (`bindings::desktop`, re-exported from
 `bindings`). The `gth-play` binary requires the feature. Without it
-(`--no-default-features`) the library builds for any target, Android included, with no
-window, audio or input dependency: the session, display, input, audio rate control, latency
-probe, smoke, game loading and the shared half of the bindings (controller files generic
-over their button type, the hotkey clash checks, the files' paths) stay. A front end with
-its own button type (Android's key codes) adds its table there.
+(`--no-default-features`) the library and `gth-verify` build for any target, Android
+included, with no window, audio or input dependency: the session, display, input, audio rate
+control, latency probe, smoke, game loading and the shared half of the bindings (controller
+files generic over their button type, the hotkey clash checks, the files' paths) stay. A
+front end with its own button type (Android's key codes) adds its table there.
 
 ## Playing and recording one credit of Gunhed on the Mac
 
@@ -294,6 +294,42 @@ it. `crates/gth-play/tests/testcore.rs` runs it, checks the stored masks are exa
 script's, and replays it with zero desyncs, through `gth_record::Replayer` and through
 `gth-play --verify`. CI runs it on Linux, macOS and Windows (`cargo test`); CI opens no window.
 
+## Verifying elsewhere: gth-verify
+
+`gth-verify` (`src/bin/gth-verify/`) is the headless half of `gth-play --verify`, built
+without the `desktop` feature, so it runs wherever the cores do, an Android phone over
+`adb shell` included, to check that a recording replays the same there. It has two
+commands; the exit codes are `gth cores`'s: 0 done, 1 a replay differs from its recording, 2
+anything else (options, a missing ROM or core, a core of another version, an output that
+exists).
+
+```sh
+gth-verify --verify DIR --data-dir D [--rom-dir R] [--core PATH]
+gth-verify --rerecord DIR --out OUT --data-dir D [--rom-dir R] [--core PATH] \
+           --player P --license L
+```
+
+- `--verify` replays the recording in `DIR` as `gth-play --verify` does (`game::verify`):
+  its content found under the ROM directory by SHA-1, its BIOS files in `D/system/`, its core
+  `D/cores/<core>_libretro<suffix>` unless `--core` names one.
+- `--rerecord` (`game::rerecord`) loads the recording the same way, at its start state, then
+  records the same masks and agent steps again with `gth_record::Recorder`, from the start
+  state as this machine's core saves it and with the original's `checks_every`, into
+  `OUT/<the original's directory name>` (so rewind clips still name their parents). The
+  original's `[branch]` and `[[rewind]]` labels are kept at the same frames. The new recording
+  is `recorder = "scripted"` with `player = "P, rerecord of <name>"` and `license = L` (both
+  required: the player who made the inputs and the license are the caller's to state), and
+  has no `[core.lock]`. Its checks are then compared with the original's: they are equal when
+  this machine emulates the inputs as the original's did, and the first that differs exits 1,
+  naming the frames, with the rerecording kept (it is a sound recording of what this machine
+  ran). Steps whose frames hold different buttons (sticky actions) can't be recorded again
+  (`Recorder::run` records one mask a step) and exit 2; human recordings and the capture
+  scripts have none.
+
+A rerecording made on one machine and verified on another (`gth-play --verify` or
+`gth-verify --verify`) tests the start state's savestate format and the emulation in that
+direction; `--verify` of the original tests the other.
+
 ## Choice of libraries
 
 | | winit + softbuffer + cpal + gilrs (chosen) | SDL2 through `sdl2-sys` | minifb |
@@ -326,10 +362,14 @@ rest. minifb would need cpal and gilrs anyway and lacks monitor and DPI queries.
   branching at frame 1 from the start savestate; a second death inside the window;
   rewinds stopping 1 + `settle_frames` frames after the ring's oldest savestate (the testcore
   game settles, with the test core's lag option on), and a recording finished there at
-  once; and a failed clip that warns and leaves play to go on. All recordings, clips
+  once; a failed clip that warns and leaves play to go on; and a rerecord of a recording
+  with rewinds and of its clip, keeping `[[rewind]]` and `[branch]`. All recordings, clips
   included, replay without desync. No ROM test: ROM tests are Python (docs/testing.md) and the session isn't
   bound to Python; a Gunhed death was rewound and verified by hand (the measurements above).
-- `crates/gth-play/tests/testcore.rs`: the headless smoke and its replay, the session's
+- `crates/gth-play/tests/testcore.rs`: `gth-verify` rerecording the headless smoke (the same
+  `inputs.bin` and checks, the labels, then `--verify` of it), exit 1 for a tampered input
+  from both commands (the rerecording kept), exit 2 for an output that exists, a missing
+  recording or option and an unknown command; the headless smoke and its replay, the session's
   hotkeys keeping recordings whole (pause adds no frame, loading a state finishes the
   recording, the next one starts from the loaded state), `[core.lock]` kept only with the
   pinned core (the test core standing in for a pinned build, in a lock written with its

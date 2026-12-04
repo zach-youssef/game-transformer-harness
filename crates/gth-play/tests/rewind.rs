@@ -373,6 +373,27 @@ fn a_second_death_inside_the_window_rewinds_past_the_first_branch() {
     assert_eq!(verify(&clip2), 45);
     // The first death was rewound away, so the second costs the second of two lives too.
     assert_eq!(lives_at_ends(&clip2), (2, 1));
+
+    // A rerecord keeps the labels of the rewinds and the clip's branch, and verifies.
+    let paths = GamePaths {
+        games_dir: games_dir(),
+        data_dir: std::env::temp_dir(),
+        rom_dir: None,
+        core: Some(gth_test_support::testcore_path().into()),
+    };
+    let rerecords = out.0.join("rerecords");
+    for dir in [&main, &clip1] {
+        let made = gth_play::game::rerecord(dir, &rerecords, &paths, "test", "CC0-1.0").unwrap();
+        assert_eq!(made, rerecords.join(name(dir)));
+        let (original, again) = (
+            Recording::open(dir).unwrap(),
+            Recording::open(&made).unwrap(),
+        );
+        assert_eq!(again.inputs, original.inputs);
+        assert_eq!(again.meta.rewind, original.meta.rewind);
+        assert_eq!(again.meta.branch, original.meta.branch);
+        assert_eq!(verify(&made), original.meta.frames);
+    }
 }
 
 /// A death one frame past the rewind window branches at frame 1, which only the start

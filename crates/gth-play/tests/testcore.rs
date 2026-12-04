@@ -1,10 +1,9 @@
 //! gth-play on the test core (docs/libretro.md, "Test core"): the headless smoke replays
-//! without desync, the session's hotkeys keep recordings whole, and the latency probe sees a
-//! press on the frame it is pressed.
+//! without desync, `gth-verify` verifies and rerecords it, the session's hotkeys keep
+//! recordings whole, and the latency probe sees a press on the frame it is pressed.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "desktop")]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -151,6 +150,122 @@ fn headless_smoke_replays_without_desync() {
             "{stdout}"
         );
     }
+}
+
+/// Runs `gth-verify` with `args`; returns its exit code and stderr.
+fn gth_verify(args: &[&std::ffi::OsStr]) -> (Option<i32>, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_gth-verify"))
+        .args(args)
+        .output()
+        .unwrap();
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// Flips A in frame `frame`'s mask (1-based) of the recording in `dir`.
+fn tamper(dir: &Path, frame: usize) {
+    let file = dir.join("inputs.bin");
+    let mut data = zstd::decode_all(std::fs::read(&file).unwrap().as_slice()).unwrap();
+    let at = 8 + 3 * (frame - 1);
+    let buttons = u16::from_le_bytes([data[at], data[at + 1]]) ^ RetroButton::A.bit();
+    data[at..at + 2].copy_from_slice(&buttons.to_le_bytes());
+    std::fs::write(&file, zstd::encode_all(data.as_slice(), 3).unwrap()).unwrap();
+}
+
+#[test]
+fn gth_verify_rerecords_the_smoke_with_the_same_inputs() {
+    let _serial = serial();
+    let out = TempDir::new();
+    let dir = smoke::run(
+        gth_test_support::testcore_path(),
+        &games_dir(),
+        &out.0.join("smoke"),
+    )
+    .unwrap();
+    let name = dir.file_name().unwrap();
+    let core = gth_test_support::testcore_path().as_os_str();
+    let data = out.0.as_os_str();
+    let rerecords = out.0.join("rerecords");
+    let rerecord = |from: &Path| {
+        gth_verify(&[
+            "--rerecord".as_ref(),
+            from.as_os_str(),
+            "--out".as_ref(),
+            rerecords.as_os_str(),
+            "--data-dir".as_ref(),
+            data,
+            "--core".as_ref(),
+            core,
+            "--player".as_ref(),
+            "tester".as_ref(),
+            "--license".as_ref(),
+            "CC0-1.0".as_ref(),
+        ])
+    };
+    assert_eq!(rerecord(&dir), (Some(0), String::new()));
+    let made = rerecords.join(name);
+    let (original, again) = (
+        Recording::open(&dir).unwrap(),
+        Recording::open(&made).unwrap(),
+    );
+    assert_eq!(
+        std::fs::read(made.join("inputs.bin")).unwrap(),
+        std::fs::read(dir.join("inputs.bin")).unwrap(),
+        "the same masks and steps"
+    );
+    assert_eq!(again.checks, original.checks, "the same emulation");
+    assert_eq!(again.meta.recorder, RecorderKind::Scripted);
+    assert_eq!(
+        again.meta.player,
+        format!("tester, rerecord of {}", name.to_str().unwrap())
+    );
+    assert_eq!(again.meta.license, "CC0-1.0");
+    assert_eq!(
+        (
+            again.meta.checks_every,
+            again.meta.steps,
+            again.meta.core.lock.as_ref()
+        ),
+        (original.meta.checks_every, original.meta.steps, None)
+    );
+    let verify = |dir: &Path| {
+        gth_verify(&[
+            "--verify".as_ref(),
+            dir.as_os_str(),
+            "--data-dir".as_ref(),
+            data,
+            "--core".as_ref(),
+            core,
+        ])
+    };
+    assert_eq!(verify(&made), (Some(0), String::new()));
+
+    // A second rerecord into the same place is refused, and the first is kept.
+    let (code, stderr) = rerecord(&dir);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(Recording::open(&made).is_ok());
+
+    // A replay that differs exits 1: verify names the frames, rerecord keeps its recording.
+    tamper(&dir, 100);
+    let (code, stderr) = verify(&dir);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("between frames 61 and 120"), "{stderr}");
+    std::fs::remove_dir_all(&made).unwrap();
+    let (code, stderr) = rerecord(&dir);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("in 61..=120"), "{stderr}");
+    assert!(Recording::open(&made).is_ok(), "kept");
+
+    // Anything else exits 2.
+    let (code, stderr) = verify(&out.0.join("missing.gthrec"));
+    assert_eq!(code, Some(2), "{stderr}");
+    let (code, stderr) = gth_verify(&["--rerecord".as_ref(), dir.as_os_str()]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("--out is required"), "{stderr}");
+    let (code, stderr) = gth_verify(&["--play".as_ref()]);
+    assert_eq!(code, Some(2), "{stderr}");
 }
 
 fn session(out: &Path, core_lock: Option<CoreLock>) -> Session {

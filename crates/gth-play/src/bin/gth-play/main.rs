@@ -107,7 +107,7 @@ fn smoke(args: &[String]) -> Result<(), String> {
 fn verify(args: &[String]) -> Result<(), String> {
     let options = Options::parse(args, &["data-dir", "rom-dir", "core"], &[])?;
     let dir = PathBuf::from(options.positional("RECORDING")?);
-    let frames = game::verify(&dir, &options.game_paths()?)?;
+    let frames = game::verify(&dir, &options.game_paths()?).map_err(|e| e.to_string())?;
     println!("{}: {frames} frames replayed, no desync", dir.display());
     Ok(())
 }

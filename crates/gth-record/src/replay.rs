@@ -280,6 +280,13 @@ impl Replayer {
         &mut self.core
     }
 
+    /// The core, given up: for a caller that goes on from where the replay is, such as
+    /// recording the recording's inputs again from its start state (`gth-verify --rerecord`).
+    /// What the core runs from here is no longer checked against the recording.
+    pub fn into_core(self) -> Core {
+        self.core
+    }
+
     /// Whether checks compare frame hashes ([`load_with_options`](Self::load_with_options)).
     pub fn compares_frames(&self) -> bool {
         self.compare_frames

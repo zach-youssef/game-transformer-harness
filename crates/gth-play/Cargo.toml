@@ -13,13 +13,16 @@ workspace = true
 
 [features]
 # The window, audio device, controllers and Ctrl-C handling of the `gth-play` binary. Off, the
-# library builds for any target (docs/human-play.md, "Feature gate").
+# library and `gth-verify` build for any target (docs/human-play.md, "Feature gate").
 default = ["desktop"]
 desktop = ["dep:cpal", "dep:ctrlc", "dep:gilrs", "dep:softbuffer", "dep:winit"]
 
 [[bin]]
 name = "gth-play"
 required-features = ["desktop"]
+
+[[bin]]
+name = "gth-verify"
 
 [dependencies]
 cpal = { version = "0.18.2", optional = true }
@@ -37,3 +40,5 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 
 [dev-dependencies]
 gth-test-support = { path = "../gth-test-support" }
+# gth-record's pin, to tamper with an inputs.bin in tests.
+zstd = "=0.14.3"
