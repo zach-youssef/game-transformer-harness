@@ -233,6 +233,15 @@ x86_64-pc-windows-msvc = "111111111111111111111111111111111111111111111111111111
             asset_name("fceumm", "x86_64-unknown-linux-gnu"),
             "fceumm_libretro.x86_64-unknown-linux-gnu.so"
         );
+        // The android cores (docs/cores.md, "Android builds").
+        assert_eq!(
+            library_file("fbneo", "aarch64-linux-android"),
+            "fbneo_libretro.so"
+        );
+        assert_eq!(
+            asset_name("fceumm", "aarch64-linux-android"),
+            "fceumm_libretro.aarch64-linux-android.so"
+        );
     }
 
     #[test]
