@@ -14,6 +14,7 @@ on:
       - scripts/test-check-glibc.sh
       - .github/workflows/cores.yml
       - .github/actions/harness/**
+      - .github/actions/android-ndk/**
   workflow_dispatch:
 
 permissions:
@@ -49,7 +50,7 @@ jobs:
           {
             echo "tag=$tag"
             echo "build=$(jq -r .build <<<"$plan")"
-            echo "cores=$(jq -c '[.cores[] | {name, repo, commit}]' <<<"$plan")"
+            echo "cores=$(jq -c '[.cores[] | {name, repo, commit, library_version}]' <<<"$plan")"
           } >> "$GITHUB_OUTPUT"
           # A tag's release is built once (docs/cores.md): on main, an existing one is checked
           # with `gth cores fetch` instead of rebuilt.
@@ -120,6 +121,37 @@ jobs:
         with:
           name: core-${{ matrix.target }}-${{ matrix.core.name }}
           path: build/${{ matrix.core.name }}_libretro.*
+          if-no-files-found: error
+
+  # Cross-builds every core for aarch64-linux-android with the NDK (docs/cores.md, "Android
+  # builds"), apart from `build`, so a broken android build never holds back the desktop
+  # release: nothing needs this job, and it stops at the artifacts. build-core.sh checks
+  # each library itself, since no runner can load it.
+  android:
+    needs: plan
+    if: needs.plan.outputs.released == 'false'
+    name: build ${{ matrix.core.name }} (aarch64-linux-android)
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ${{ fromJSON(needs.plan.outputs.cores) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/android-ndk
+      - shell: bash
+        env:
+          NAME: ${{ matrix.core.name }}
+          REPO: ${{ matrix.core.repo }}
+          COMMIT: ${{ matrix.core.commit }}
+          LIBRARY_VERSION: ${{ matrix.core.library_version }}
+        run: |
+          scripts/build-core.sh "$NAME" "$REPO" "$COMMIT" android build
+          sha256sum build/"$NAME"_libretro.so
+      - uses: actions/upload-artifact@v7
+        with:
+          name: core-aarch64-linux-android-${{ matrix.core.name }}
+          path: build/${{ matrix.core.name }}_libretro.so
           if-no-files-found: error
 
   # Loads each fresh build without a game (retro_init, retro_get_system_info, retro_deinit) on

@@ -1,0 +1,31 @@
+name: Android NDK
+description: >-
+  Installs the pinned Android NDK with the runner's sdkmanager (a no-op when the image already
+  has it) and exports ANDROID_NDK_HOME and ANDROID_API_LEVEL for later steps. The one place
+  the NDK version and the API level are pinned: every android job uses this action
+  (docs/cores.md, "Android builds"). Linux runners only.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned NDK
+      shell: bash
+      env:
+        # NDK r27d (LTS), the ubuntu-24.04 image's default NDK. Bumping it changes the android
+        # cores' builds: treat it as a change to how the cores are built (docs/cores.md).
+        NDK_VERSION: 27.3.13750724
+        # The lowest Android the builds run on: 26 (8.0) is the first with AAudio.
+        API_LEVEL: '26'
+      run: |
+        sdk=${ANDROID_SDK_ROOT:?the runner has no Android SDK (ANDROID_SDK_ROOT is unset)}
+        ndk="$sdk/ndk/$NDK_VERSION"
+        if ! grep -Eq "^Pkg\.Revision *= *$NDK_VERSION\b" "$ndk/source.properties" 2>/dev/null; then
+          # `shell: bash` runs with pipefail, and `yes` dies of SIGPIPE when sdkmanager exits.
+          { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+        fi
+        grep -Eq "^Pkg\.Revision *= *$NDK_VERSION\b" "$ndk/source.properties" \
+          || { echo "NDK $NDK_VERSION didn't install in $ndk" >&2; exit 1; }
+        {
+          echo "ANDROID_NDK_HOME=$ndk"
+          echo "ANDROID_API_LEVEL=$API_LEVEL"
+        } >> "$GITHUB_ENV"
+        echo "NDK $NDK_VERSION in $ndk, API level $API_LEVEL"

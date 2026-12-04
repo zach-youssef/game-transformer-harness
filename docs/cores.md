@@ -77,7 +77,9 @@ checkout or editable install pass one. It never fetches ROMs or BIOS files.
 Builds are for `aarch64-apple-darwin` (macOS arm64), `x86_64-pc-windows-msvc` (Windows x64:
 the cores are MinGW builds, but a DLL's C ABI is the same, and the key is the harness's own
 target) and `x86_64-unknown-linux-gnu`. `gth cores` takes this platform's triple from
-`_native.build_info()`.
+`_native.build_info()`. The cores workflow also builds `aarch64-linux-android` (arm64-v8a,
+asset `<name>_libretro.aarch64-linux-android.so`; "Android builds" below), which no release
+holds yet.
 
 Loading a game checks nothing about the core: a core built some other way loads and runs if
 its file is in `cores/` or passed as `core_path`, but its savestates and recordings won't
@@ -88,7 +90,7 @@ docs/recording-format.md) only when the core file has the pinned hash
 
 ## Builds
 
-`scripts/build-core.sh <name> <repo> <commit> <osx|unix|win> <out_dir>` builds one
+`scripts/build-core.sh <name> <repo> <commit> <osx|unix|win|android> <out_dir>` builds one
 core with its own Makefile (ALE: CMake, below), upstream's route on every platform (on Windows in an MSYS2 MINGW64 shell
 with MinGW-w64 gcc; the MSVC Makefile targets hard-code VS2017 and still need MSYS make).
 Each core's Makefile and its fixes are a `case` in the script:
@@ -269,7 +271,7 @@ didn't), which is why the protocol states one. The Atari presets chain, as ALE v
 ## The cores workflow
 
 `.github/workflows/cores.yml` runs on a push that changes `cores.lock`, the build script, the
-workflow or its setup action, and on manual dispatch:
+workflow or its setup actions, and on manual dispatch:
 
 1. `plan`: `gth cores plan` prints the release tag, the `build` environment and each core's
    source. The tag is `cores-` and 16 hex digits of a SHA-256 over `build` and every core's
@@ -277,6 +279,9 @@ workflow or its setup action, and on manual dispatch:
 2. `build`: every core on macos-latest (arm64), ubuntu-24.04 and windows-latest, each
    uploaded as the workflow artifact `core-<target>-<name>`. Each Linux build also runs
    `scripts/check-glibc.sh`, which fails when it needs a glibc newer than the floor (below).
+   A separate `android` job builds every core with the NDK on ubuntu-latest ("Android
+   builds"); nothing needs it, so a failing android build doesn't hold back `check`, `stage`
+   or `publish`, which take the desktop targets only.
 3. `check`: per platform, `gth cores check` loads each build without a game and checks its
    `library_version`.
 4. `stage`: `gth cores release` lays out the builds under their asset names with
@@ -316,6 +321,53 @@ floor, but no build has tried it.
   tests each in CI). It doesn't see other `NEEDED` libraries.
 - The `check` job loads the Linux builds on ubuntu-24.04, the floor image, so a load there
   catches what the script doesn't.
+
+## Android builds
+
+`platform` `android` cross-builds each core for `aarch64-linux-android` (arm64-v8a) with the
+Android NDK's clang, so that a phone runs the same emulation as the pinned desktop builds.
+`.github/actions/android-ndk` is the one place the NDK (r27d, 27.3.13750724, the LTS and the
+ubuntu image's default, LLVM 18) and the minimum API level (26) are pinned: it installs that
+NDK with the runner's `sdkmanager` if the image lacks it and exports `ANDROID_NDK_HOME` and
+`ANDROID_API_LEVEL`, which the script requires. Bumping either changes how the cores are
+built, like a toolchain change on the other platforms.
+
+- The Makefile cores build with their desktop Makefile as `platform=unix`, not upstream's
+  `jni/Android.mk` routes, so they get the desktop builds' sources, defines and optimization
+  flags (FBNeo keeps `FASTMATH=1`, and nothing overrides `-ffp-contract`). `CC`, `CXX` and `AR`
+  are the NDK's `aarch64-linux-android26-clang(++)` and `llvm-ar`. Compared with `make -n`
+  for `osx`, every core compiles the same files with the same flags apart from the compiler,
+  the target and the items here, and links with the unix linker flags (`-shared`, a version
+  script, `-Wl,--no-undefined`); PCE Fast also drops its macOS-only `-stdlib=libc++`,
+  `-mmacosx-version-min=10.7` and the `fdopen` fix.
+- `-fsigned-char` in `CFLAGS` and `CXXFLAGS`: plain `char` is signed on Apple arm64 but
+  unsigned on Android, and the macOS builds are the reference.
+- The Makefiles link `-lpthread` (FBNeo) and `-lrt` (PCE Fast) for unix, which bionic doesn't
+  have (libc holds both): the script satisfies them with empty archives in
+  `<out_dir>/android-stubs`. libc++ is linked statically (`-static-libstdc++`), so a core
+  needs no `libc++_shared.so` beside it.
+- PCE Fast and Genesis Plus GX turn `HAVE_CDROM` on when the build machine's `uname -s` is
+  Linux; the script pins it off, the value the osx builds get.
+- FBNeo's ARM code (the Cyclone 68000 core, NEON flags) is only for the 32-bit `armv*`
+  platforms, so it stays off, as on macOS.
+- `ale`: CMake with the NDK's toolchain file (`ANDROID_ABI=arm64-v8a`, `ANDROID_STL=c++_static`)
+  instead of vcpkg, and the sysroot's zlib (`libz.so` is an Android system library). The
+  toolchain file ignores `CFLAGS` and `CXXFLAGS` in the environment, so the script passes
+  them as `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS`. It
+  prints the emulator's compile command (`compile_commands.json`; the toolchain file's flags
+  aren't in `CMakeCache.txt`) into the build log and fails if it lacks `-fsigned-char`.
+
+No runner can load an aarch64 Android library, so `gth cores check` skips these builds, and
+the script checks each one itself after the build: it must be an AArch64 ELF whose `NEEDED`
+entries (`llvm-readelf -d`) are only `libc.so`, `libm.so`, `libdl.so`, `liblog.so` or
+`libz.so`, and the file must contain the lock's `library_version` (`LIBRARY_VERSION`, which
+the workflow passes from `gth cores plan`). FBNeo formats its version at run time from its
+build number, so only its last two words (`GIT_DATE` and the commit) are checked.
+
+They run on ubuntu-latest, unlike the unix builds: the NDK is pinned and has its own sysroot,
+so the image's glibc doesn't reach the cores. The android builds are uploaded as
+`core-aarch64-linux-android-<name>` but are not released or pinned in `cores.lock` yet, and
+the release tag doesn't cover them.
 
 ## Bumping a pin
 
