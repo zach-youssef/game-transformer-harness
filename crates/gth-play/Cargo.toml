@@ -11,19 +11,29 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The window, audio device, controllers and Ctrl-C handling of the `gth-play` binary. Off, the
+# library builds for any target (docs/human-play.md, "Feature gate").
+default = ["desktop"]
+desktop = ["dep:cpal", "dep:ctrlc", "dep:gilrs", "dep:softbuffer", "dep:winit"]
+
+[[bin]]
+name = "gth-play"
+required-features = ["desktop"]
+
 [dependencies]
-cpal = "0.18.2"
-ctrlc = { version = "3.5.2", features = ["termination"] }
-gilrs = { version = "0.11.2", features = ["serde-serialize"] }
+cpal = { version = "0.18.2", optional = true }
+ctrlc = { version = "3.5.2", features = ["termination"], optional = true }
+gilrs = { version = "0.11.2", features = ["serde-serialize"], optional = true }
 gth-build-info = { path = "../gth-build-info" }
 gth-config = { path = "../gth-config" }
 gth-core = { path = "../gth-core" }
 gth-frame = { path = "../gth-frame" }
 gth-record = { path = "../gth-record" }
 serde = { version = "1.0.229", features = ["derive"] }
-softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.8", default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"], optional = true }
 toml = "1.2.3"
-winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "serde"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "serde"], optional = true }
 
 [dev-dependencies]
 gth-test-support = { path = "../gth-test-support" }

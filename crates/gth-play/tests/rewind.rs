@@ -4,6 +4,7 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -255,6 +256,8 @@ fn a_lives_drop_rewinds_and_its_clip_replays_to_the_death() {
     assert_eq!(core.read_ram_vars(&clip_recording.game.ram).unwrap(), ram);
 }
 
+// Runs the gth-play binary, which needs the desktop feature.
+#[cfg(feature = "desktop")]
 #[test]
 fn the_hotkey_rewinds_a_game_without_lives_and_the_cli_verifies_it() {
     let _serial = serial();

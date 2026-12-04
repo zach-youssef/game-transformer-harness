@@ -4,6 +4,7 @@
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "desktop")]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -67,22 +68,28 @@ fn load() -> Core {
 fn headless_smoke_replays_without_desync() {
     let _serial = serial();
     let out = TempDir::new();
-    let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
-        .arg("--headless-smoke")
-        .arg("--core")
-        .arg(gth_test_support::testcore_path())
-        .arg("--games-dir")
-        .arg(games_dir())
-        .arg("--out")
-        .arg(&out.0)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let dir = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+    // Through the gth-play binary (feature `desktop`), else the library.
+    #[cfg(feature = "desktop")]
+    let dir = {
+        let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
+            .arg("--headless-smoke")
+            .arg("--core")
+            .arg(gth_test_support::testcore_path())
+            .arg("--games-dir")
+            .arg(games_dir())
+            .arg("--out")
+            .arg(&out.0)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+    };
+    #[cfg(not(feature = "desktop"))]
+    let dir = smoke::run(gth_test_support::testcore_path(), &games_dir(), &out.0).unwrap();
     assert!(dir.starts_with(&out.0));
     let name = dir.file_name().unwrap().to_str().unwrap();
     assert!(
@@ -122,25 +129,28 @@ fn headless_smoke_replays_without_desync() {
     assert_eq!(replayer.run_to_end().unwrap(), u64::from(smoke::FRAMES));
 
     // `--verify` does the same from the command line.
-    let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
-        .arg("--verify")
-        .arg(&dir)
-        .arg("--data-dir")
-        .arg(&out.0)
-        .arg("--core")
-        .arg(gth_test_support::testcore_path())
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        stdout.contains("600 frames replayed, no desync"),
-        "{stdout}"
-    );
+    #[cfg(feature = "desktop")]
+    {
+        let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
+            .arg("--verify")
+            .arg(&dir)
+            .arg("--data-dir")
+            .arg(&out.0)
+            .arg("--core")
+            .arg(gth_test_support::testcore_path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains("600 frames replayed, no desync"),
+            "{stdout}"
+        );
+    }
 }
 
 fn session(out: &Path, core_lock: Option<CoreLock>) -> Session {
@@ -297,50 +307,53 @@ fn recordings_keep_the_pin_of_a_pinned_core() {
     let error = gth_play::game::pinned_core(&out.0.join("missing.lock"), &game(), path);
     assert!(error.unwrap_err().contains("missing.lock"));
 
-    // And playing needs one (and a rewind length): the binary refuses before opening a
-    // window.
-    let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
-        .args(["testcore", "--games-dir"])
-        .arg(games_dir())
-        .args(["--data-dir"])
-        .arg(&out.0)
-        .args(["--out"])
-        .arg(&out.0)
-        .args([
-            "--player",
-            "test",
-            "--license",
-            "CC0-1.0",
-            "--checks-every",
-            "60",
-        ])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--rewind-seconds is required"), "{stderr}");
-    let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
-        .args(["testcore", "--games-dir"])
-        .arg(games_dir())
-        .args(["--data-dir"])
-        .arg(&out.0)
-        .args(["--out"])
-        .arg(&out.0)
-        .args([
-            "--player",
-            "test",
-            "--license",
-            "CC0-1.0",
-            "--checks-every",
-            "60",
-            "--rewind-seconds",
-            "3",
-        ])
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--lock is required"), "{stderr}");
+    // And playing needs one (and a rewind length): the binary (feature `desktop`) refuses
+    // before opening a window.
+    #[cfg(feature = "desktop")]
+    {
+        let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
+            .args(["testcore", "--games-dir"])
+            .arg(games_dir())
+            .args(["--data-dir"])
+            .arg(&out.0)
+            .args(["--out"])
+            .arg(&out.0)
+            .args([
+                "--player",
+                "test",
+                "--license",
+                "CC0-1.0",
+                "--checks-every",
+                "60",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--rewind-seconds is required"), "{stderr}");
+        let output = Command::new(env!("CARGO_BIN_EXE_gth-play"))
+            .args(["testcore", "--games-dir"])
+            .arg(games_dir())
+            .args(["--data-dir"])
+            .arg(&out.0)
+            .args(["--out"])
+            .arg(&out.0)
+            .args([
+                "--player",
+                "test",
+                "--license",
+                "CC0-1.0",
+                "--checks-every",
+                "60",
+                "--rewind-seconds",
+                "3",
+            ])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("--lock is required"), "{stderr}");
+    }
 }
 
 #[test]
@@ -364,6 +377,8 @@ fn testcore_shows_a_press_on_its_own_frame() {
 
 /// `--rewind-seconds` past the ring's cap is refused before a window opens (the bounds
 /// themselves are the binary's unit test).
+// Runs the gth-play binary, which needs the desktop feature.
+#[cfg(feature = "desktop")]
 #[test]
 fn a_rewind_length_past_the_cap_is_refused() {
     let out = TempDir::new();

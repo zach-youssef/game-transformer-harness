@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use gth_config::RetroButton;
-use gth_play::game::{self, GamePaths};
+use gth_play::args::Options;
+use gth_play::game;
 use gth_play::session::{RING_REWINDS, RecordSettings, RewindMode, Session};
 use gth_record::RecorderKind;
 
@@ -70,84 +71,6 @@ usage:
       Frames until each button's press shows, from a savestate (docs/human-play.md).
   gth-play --headless-smoke --core PATH --games-dir DIR --out DIR
       Run the player's frame loop on the test core with scripted input; record 600 frames.";
-
-/// Parsed `--name value` options and `--name` flags after the positional argument.
-struct Options {
-    positional: Option<String>,
-    values: Vec<(String, String)>,
-    flags: Vec<String>,
-}
-
-impl Options {
-    /// `allowed` take a value; `flags` take none.
-    fn parse(args: &[String], allowed: &[&str], flags: &[&str]) -> Result<Options, String> {
-        let mut options = Options {
-            positional: None,
-            values: Vec::new(),
-            flags: Vec::new(),
-        };
-        let mut args = args.iter();
-        while let Some(arg) = args.next() {
-            if let Some(name) = arg.strip_prefix("--") {
-                let given = |options: &Options| {
-                    options.values.iter().any(|(n, _)| n == name)
-                        || options.flags.iter().any(|n| n == name)
-                };
-                if !allowed.contains(&name) && !flags.contains(&name) {
-                    return Err(format!("unknown option --{name}"));
-                }
-                if given(&options) {
-                    return Err(format!("--{name} given twice"));
-                }
-                if flags.contains(&name) {
-                    options.flags.push(name.to_owned());
-                    continue;
-                }
-                let value = args.next().ok_or(format!("--{name} needs a value"))?;
-                options.values.push((name.to_owned(), value.clone()));
-            } else if options.positional.is_none() {
-                options.positional = Some(arg.clone());
-            } else {
-                return Err(format!("unexpected argument {arg}"));
-            }
-        }
-        Ok(options)
-    }
-
-    fn flag(&self, name: &str) -> bool {
-        self.flags.iter().any(|n| n == name)
-    }
-
-    fn get(&self, name: &str) -> Option<&str> {
-        self.values
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn required(&self, name: &str) -> Result<&str, String> {
-        self.get(name).ok_or(format!("--{name} is required"))
-    }
-
-    fn path(&self, name: &str) -> Result<PathBuf, String> {
-        self.required(name).map(PathBuf::from)
-    }
-
-    fn positional(&self, what: &str) -> Result<&str, String> {
-        self.positional
-            .as_deref()
-            .ok_or(format!("{what} is required"))
-    }
-
-    fn game_paths(&self) -> Result<GamePaths, String> {
-        Ok(GamePaths {
-            games_dir: self.get("games-dir").map(PathBuf::from).unwrap_or_default(),
-            data_dir: self.path("data-dir")?,
-            rom_dir: self.get("rom-dir").map(PathBuf::from),
-            core: self.get("core").map(PathBuf::from),
-        })
-    }
-}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -371,26 +294,5 @@ mod tests {
             error.contains("--record-from-reset") && error.contains("--rewind-seconds 0"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn flags_take_no_value() {
-        let args = |text: &str| text.split(' ').map(String::from).collect::<Vec<_>>();
-        let options = Options::parse(&args("game --flag --out dir"), &["out"], &["flag"]).unwrap();
-        assert!(options.flag("flag"));
-        assert_eq!(options.get("out"), Some("dir"));
-        assert_eq!(options.positional("GAME_ID"), Ok("game"));
-        let options = Options::parse(&args("game --out dir"), &["out"], &["flag"]).unwrap();
-        assert!(!options.flag("flag"));
-        for (bad, why) in [
-            ("--flag --flag", "--flag given twice"),
-            ("--flag x", "unexpected argument x"),
-            ("--other", "unknown option --other"),
-        ] {
-            let error = Options::parse(&args(&format!("game {bad}")), &["out"], &["flag"])
-                .err()
-                .unwrap();
-            assert_eq!(error, why);
-        }
     }
 }

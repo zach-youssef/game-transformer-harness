@@ -23,6 +23,7 @@ cargo fmt --all                # format Rust (CI runs `cargo fmt --all --check`)
 export PYO3_BUILD_EXTENSION_MODULE=1   # PowerShell: $env:PYO3_BUILD_EXTENSION_MODULE = "1"
 uv run cargo clippy --workspace --all-targets -- -D warnings
 uv run cargo test --workspace
+cargo check -p gth-play --no-default-features   # without its desktop feature (docs/human-play.md); no PyO3, so no uv run
 ```
 
 - Run clippy and tests through `uv run`, so PyO3's build script uses the venv's Python 3.12.

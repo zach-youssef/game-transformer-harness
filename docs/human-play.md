@@ -11,6 +11,18 @@ headless; the player's headless half (`gth_play::session`, `input`, `bindings`, 
 `audio`, `latency`, `smoke`) is a library that the tests drive without a window, and the
 binary (`src/bin/gth-play/`) only adds the window, the audio device and the controllers.
 
+### Feature gate
+
+The window, audio, controller and Ctrl-C crates (winit, softbuffer, cpal, gilrs, ctrlc) are
+optional, behind the crate's default feature `desktop`, and so are the parts of the library
+that name their types: the keyboard and gilrs bindings (`bindings::desktop`, re-exported from
+`bindings`). The `gth-play` binary requires the feature. Without it
+(`--no-default-features`) the library builds for any target, Android included, with no
+window, audio or input dependency: the session, display, input, audio rate control, latency
+probe, smoke, game loading and the shared half of the bindings (controller files generic
+over their button type, the hotkey clash checks, the files' paths) stay. A front end with
+its own button type (Android's key codes) adds its table there.
+
 ## Playing and recording one credit of Gunhed on the Mac
 
 1. Build it (release: a debug build is too slow to hold 60 fps on some cores):
@@ -325,4 +337,6 @@ rest. minifb would need cpal and gilrs anyway and lacks monitor and DPI queries.
   under one frame), a recording from the reset (`--record-from-reset`: its start state is a
   fresh core's after the reset script, whatever was played before; it starts paused; main.rs
   unit-tests that it refuses rewinds), and the latency probe on the test core.
+- Tests, and parts of tests, that run the `gth-play` binary need the `desktop` feature and
+  are compiled out without it; the headless smoke then runs through the library.
 - The window, the audio device and gamepads are checked by hand: CI has none of them.
