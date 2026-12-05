@@ -1,0 +1,441 @@
+//! The game thread on the test core, without JNI or a phone: play, splits, pause, the
+//! resume state and the display target (docs/android.md, "Tests"). Each test takes
+//! `SERIAL`: one core per process (docs/testing.md).
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use gth_android::config::{CHECKS_EVERY, OpenConfig};
+use gth_android::display::Target;
+use gth_android::events::Event;
+use gth_android::keys::AndroidKey;
+use gth_android::runtime::Runtime;
+use gth_config::{GameConfig, RetroButton};
+use gth_core::Core;
+use gth_record::{RecorderKind, Recording, Replayer};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A fresh temporary directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path =
+            std::env::temp_dir().join(format!("gth-android-test-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        TempDir(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The repo's `games/`, from the package's directory read at run time (docs/testing.md).
+fn games_dir() -> PathBuf {
+    let manifest = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo test sets it");
+    Path::new(&manifest).join("../../games")
+}
+
+fn game() -> GameConfig {
+    gth_play::game::load_config(&games_dir(), "testcore").unwrap()
+}
+
+fn load() -> Core {
+    let game = game();
+    Core::load(
+        gth_test_support::testcore_path(),
+        None,
+        &std::env::temp_dir(),
+        &game.core_options,
+        game.settle_frames,
+    )
+    .unwrap()
+}
+
+fn config(dir: &Path, rewind_seconds: f64) -> OpenConfig {
+    OpenConfig {
+        game_id: "testcore".to_owned(),
+        games_dir: games_dir(),
+        data_dir: dir.join("data"),
+        rom_dir: dir.join("roms"),
+        lock: dir.join("cores.lock"),
+        recordings_dir: dir.join("recordings"),
+        states_dir: dir.join("states"),
+        bindings_dir: dir.join("bindings"),
+        player: "tester".to_owned(),
+        license: "CC0-1.0".to_owned(),
+        rewind_seconds,
+    }
+}
+
+/// The test core as `Native.open` would start it, split every `split_frames` frames.
+fn start(dir: &Path, split_frames: u64) -> Runtime {
+    Runtime::start(config(dir, 0.0), load(), game(), None, None, split_frames).unwrap()
+}
+
+/// A target that records what it was shown: (width, height) of each present.
+struct FakeTarget {
+    view: (usize, usize),
+    presents: Arc<Mutex<Vec<(usize, usize)>>>,
+}
+
+impl Target for FakeTarget {
+    fn view_size(&self) -> (usize, usize) {
+        self.view
+    }
+
+    fn present(&mut self, pixels: &[u32], width: usize, height: usize) -> Result<(), String> {
+        assert_eq!(pixels.len(), width * height);
+        self.presents.lock().unwrap().push((width, height));
+        Ok(())
+    }
+}
+
+/// A target whose every present panics, as a bug in the window code would.
+struct PanickingTarget;
+
+impl Target for PanickingTarget {
+    fn view_size(&self) -> (usize, usize) {
+        (1080, 2520)
+    }
+
+    fn present(&mut self, _: &[u32], _: usize, _: usize) -> Result<(), String> {
+        panic!("the window broke");
+    }
+}
+
+/// Drains the runtime's events into `seen` until `done` holds, failing after 20 s.
+fn wait_for(runtime: &Runtime, seen: &mut Vec<Event>, done: impl Fn(&[Event]) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        seen.extend(runtime.events().drain());
+        if done(seen) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out; events so far: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn finished(events: &[Event]) -> Vec<PathBuf> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::RecordingFinished { dir } => Some(dir.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn play_is_recorded_in_splits_that_each_replay() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let mut runtime = start(&dir.0, 30);
+    let presents = Arc::new(Mutex::new(Vec::new()));
+    runtime.set_surface(Box::new(FakeTarget {
+        view: (1080, 2520),
+        presents: presents.clone(),
+    }));
+    runtime
+        .input()
+        .add(&dir.0.join("bindings"), 5, "Test Pad")
+        .unwrap();
+    runtime.input().key(5, AndroidKey::ButtonB.code(), true);
+
+    // Nothing runs or records until the app says so.
+    std::thread::sleep(Duration::from_millis(100));
+    let mut events = runtime.events().drain();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::RecordingStarted { .. } | Event::Paused { .. })),
+        "{events:?}"
+    );
+    runtime.resume();
+    wait_for(&runtime, &mut events, |seen| finished(seen).len() >= 2);
+    runtime.pause();
+    events.extend(runtime.events().drain());
+
+    // `pause` returned, so everything is on disk: every recording started is finished.
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, Event::RecordingStarted { .. }))
+        .count();
+    let dirs = finished(&events);
+    assert_eq!(started, dirs.len(), "{events:?}");
+    assert!(dirs.len() >= 3, "two splits and the pause: {events:?}");
+    let on_disk = std::fs::read_dir(dir.0.join("recordings")).unwrap().count();
+    assert_eq!(on_disk, dirs.len(), "nothing incomplete or stray is left");
+    let Some(Event::Stats { frames, .. }) = events.last() else {
+        panic!("the last event of a pause is Stats: {events:?}");
+    };
+    assert_eq!(events[events.len() - 2], Event::Paused { paused: true });
+
+    runtime.close();
+    drop(runtime);
+
+    // Each split is a whole recording of its own that replays, and together they hold
+    // every frame that ran, with the button held throughout.
+    let mut total = 0;
+    for (i, recording_dir) in dirs.iter().enumerate() {
+        let recording = Recording::open(recording_dir).unwrap();
+        assert_eq!(recording.meta.recorder, RecorderKind::Human);
+        assert_eq!(recording.meta.checks_every, CHECKS_EVERY.get());
+        if i + 1 < dirs.len() {
+            assert_eq!(recording.meta.frames, 30, "a split is exactly its length");
+        }
+        assert!(
+            recording
+                .inputs
+                .iter()
+                .all(|input| input.buttons == RetroButton::A.bit()),
+            "the template binds BUTTON_B to RetroPad A"
+        );
+        total += recording.meta.frames;
+        let mut replayer = Replayer::new(recording, load()).unwrap();
+        replayer.run_to_end().unwrap();
+    }
+    assert_eq!(total, *frames);
+
+    // The picture: announced once, and shown at the largest whole scale that fits the
+    // view's width. The testcore game is 320x240 cropped to 320x232 and turned: 232x320.
+    let videos: Vec<&Event> = events
+        .iter()
+        .filter(|e| matches!(e, Event::Video { .. }))
+        .collect();
+    let [
+        Event::Video {
+            width: 232,
+            height: 320,
+            aspect,
+        },
+    ] = videos[..]
+    else {
+        panic!("one Video event of the shown size: {videos:?}");
+    };
+    assert!((aspect - 232.0 / 320.0).abs() < 0.01, "{aspect}");
+    let presents = presents.lock().unwrap();
+    assert!(presents.len() as u64 >= *frames);
+    assert!(
+        presents.iter().all(|&size| size == (232 * 4, 320 * 4)),
+        "{presents:?}"
+    );
+}
+
+#[test]
+fn the_resume_state_carries_play_across_opens_and_is_refused_when_stale() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let state = dir.0.join("states/testcore.resume");
+    let meta = dir.0.join("states/testcore.resume.toml");
+
+    // A first session: play a little, then close without pausing first.
+    let mut runtime = start(&dir.0, 100_000);
+    assert!(runtime.events().drain().is_empty(), "no resume state yet");
+    runtime.resume();
+    let mut events = Vec::new();
+    wait_for(&runtime, &mut events, |seen| {
+        seen.iter()
+            .any(|e| matches!(e, Event::RecordingStarted { .. }))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    runtime.close();
+    events.extend(runtime.events().drain());
+    assert_eq!(
+        finished(&events).len(),
+        1,
+        "close finishes the recording: {events:?}"
+    );
+    drop(runtime);
+    let saved = std::fs::read(&state).unwrap();
+    assert!(meta.is_file());
+
+    // The next open goes on from it: the core's state is the saved one, not power-on.
+    let mut runtime = start(&dir.0, 100_000);
+    assert!(
+        runtime.events().drain().is_empty(),
+        "loaded without complaint"
+    );
+    runtime.close();
+    drop(runtime);
+    assert_eq!(
+        std::fs::read(&state).unwrap(),
+        saved,
+        "reopening and closing changes nothing"
+    );
+    let mut fresh = load();
+    assert_ne!(
+        fresh.serialize().unwrap(),
+        saved,
+        "the saved state isn't the power-on state"
+    );
+    drop(fresh);
+
+    // A state from another core version is refused, reported and deleted.
+    let text = std::fs::read_to_string(&meta).unwrap();
+    let version = text
+        .lines()
+        .find(|line| line.starts_with("library_version"))
+        .unwrap()
+        .to_owned();
+    std::fs::write(
+        &meta,
+        text.replace(&version, "library_version = \"0.0.0-other\""),
+    )
+    .unwrap();
+    let mut runtime = start(&dir.0, 100_000);
+    let events = runtime.events().drain();
+    let [Event::ResumeDiscarded { reason }] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert!(reason.contains("0.0.0-other"), "{reason}");
+    assert!(!state.exists() && !meta.exists());
+    runtime.close();
+    drop(runtime);
+
+    // So is a state file cut short (its hash no longer matches). Recording names hold the
+    // second and restart their counter with each open, so a second recording in this
+    // process waits for the next second (`Game::resume`'s TODO).
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut runtime = start(&dir.0, 100_000);
+    runtime.resume();
+    runtime.pause();
+    runtime.close();
+    drop(runtime);
+    let saved = std::fs::read(&state).unwrap();
+    std::fs::write(&state, &saved[..saved.len() / 2]).unwrap();
+    let mut runtime = start(&dir.0, 100_000);
+    let events = runtime.events().drain();
+    assert!(
+        matches!(&events[..], [Event::ResumeDiscarded { reason }] if reason.contains("damaged")),
+        "{events:?}"
+    );
+    runtime.close();
+}
+
+#[test]
+fn a_rewind_holds_the_recording_open_and_resume_goes_on_in_it() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let mut runtime =
+        Runtime::start(config(&dir.0, 0.5), load(), game(), None, None, 100_000).unwrap();
+    runtime
+        .input()
+        .add(&dir.0.join("bindings"), 1, "Test Pad")
+        .unwrap();
+    runtime.resume();
+    let mut events = Vec::new();
+    wait_for(&runtime, &mut events, |seen| {
+        seen.iter()
+            .any(|e| matches!(e, Event::RecordingStarted { .. }))
+    });
+    std::thread::sleep(Duration::from_millis(1200));
+    // The rewind hotkey (R3 in the template), as `Native.key` forwards it.
+    let action = runtime
+        .input()
+        .key(1, AndroidKey::ButtonThumbR.code(), true);
+    let gth_android::bindings::KeyAction::Hotkey(hotkey) = action else {
+        panic!("{action:?}");
+    };
+    runtime.hotkey(hotkey);
+    wait_for(&runtime, &mut events, |seen| {
+        seen.iter().any(|e| matches!(e, Event::Rewound { .. }))
+    });
+    let clip = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Rewound {
+                clip,
+                cause: "manual",
+                ..
+            } => Some(clip.clone()),
+            _ => None,
+        })
+        .expect("a manual rewind");
+    assert!(
+        finished(&events).is_empty(),
+        "the recording stays open: {events:?}"
+    );
+
+    // Resume goes on in the same recording; pause then finishes that one recording.
+    runtime.resume();
+    std::thread::sleep(Duration::from_millis(200));
+    runtime.pause();
+    events.extend(runtime.events().drain());
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, Event::RecordingStarted { .. }))
+        .count();
+    let dirs = finished(&events);
+    assert_eq!((started, dirs.len()), (1, 1), "{events:?}");
+    runtime.close();
+    drop(runtime);
+    for recording_dir in [&dirs[0], &clip] {
+        let recording = Recording::open(recording_dir).unwrap();
+        Replayer::new(recording, load())
+            .unwrap()
+            .run_to_end()
+            .unwrap();
+    }
+    assert_eq!(Recording::open(&dirs[0]).unwrap().meta.rewind.len(), 1);
+}
+
+/// A panic on the game thread ends play, but not silently: the app is told why, and what
+/// was played until then is a complete recording.
+#[test]
+fn a_panic_on_the_game_thread_is_reported_and_the_recording_is_kept() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let mut runtime = start(&dir.0, 100_000);
+    runtime.resume();
+    let mut events = Vec::new();
+    wait_for(&runtime, &mut events, |seen| {
+        seen.iter()
+            .any(|e| matches!(e, Event::RecordingStarted { .. }))
+    });
+    std::thread::sleep(Duration::from_millis(100)); // a few frames in the recording
+
+    runtime.set_surface(Box::new(PanickingTarget));
+    wait_for(&runtime, &mut events, |seen| {
+        seen.iter().any(|e| matches!(e, Event::Stats { .. }))
+    });
+    let fatal = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Fatal { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("a Fatal event: {events:?}"));
+    assert!(fatal.contains("the window broke"), "{fatal}");
+
+    // The thread is gone: the calls that wait for it return instead of hanging.
+    runtime.pause();
+    runtime.clear_surface();
+    runtime.close();
+    drop(runtime);
+
+    let dirs = finished(&events);
+    assert_eq!(dirs.len(), 1, "{events:?}");
+    let recording = Recording::open(&dirs[0]).unwrap();
+    assert!(recording.meta.frames > 0);
+    let mut replayer = Replayer::new(recording, load()).unwrap();
+    replayer.run_to_end().unwrap();
+    assert!(dir.0.join("states/testcore.resume").exists());
+}

@@ -1,0 +1,394 @@
+# Android play app
+
+The app records human play on a phone with a controller, in the same `.gthrec` format as
+`gth-play` (docs/human-play.md, docs/recording-format.md), and uploads the recordings to the
+Mac over the LAN, where each is replayed on the pinned desktop core before it counts
+(docs/upload.md). It is a thin Kotlin shell (`android/`) over the Rust session
+(`crates/gth-android`, which wraps `gth-play`'s headless half) through JNI.
+
+**State of this document.** The architecture, the contracts and the portable Rust runtime
+are in place and tested on the host. What has never run on a phone is marked `TODO(<task>)`
+in the code, and each section below says which task finishes it
+(["File ownership"](#file-ownership) lists the tasks and their files). `rg 'TODO\((B2b|B3|B5|C1)\)'`
+lists every open item with its contract and test.
+
+## Architecture
+
+```
+Kotlin (android/, UI thread)            Rust (crates/gth-android)              threads
+────────────────────────────            ─────────────────────────              ───────
+HomeActivity ── Native.library ───────▶ library.rs  (configs, hashes; no core)  caller's
+PlayActivity ── Native.open ──────────▶ runtime.rs  Runtime::open               caller's (worker)
+   │  setSurface / clearSurface ─────▶    commands ─────────────┐
+   │  pause / resume / rewind ───────▶    (channel)             ▼
+   │  key / axes / controllerAdded ──▶ input.rs ── atomic mask ─▶ Game loop      "gth-game"
+   │                                                             │  gth_play::Session (core,
+   │                                                             │    recorder, rewinds)
+   │                                                             │  display.rs ─▶ ANativeWindow
+   │                                                             │  audio.rs ───▶ queue ─▶ cpal  audio callback
+   └── Native.events (polled) ◀──────── events.rs ◀──────────────┘
+UploadQueue ◀── RecordingFinished / Rewound (a complete directory on disk)
+   └─ UploadWorker ── HTTPS ──▶ gth receive on the Mac (docs/upload.md)        WorkManager's
+```
+
+- **One game, one core, one thread.** A process loads one libretro core
+  (docs/architecture.md), so one game is open at a time. The game thread owns the core, the
+  session, the window and the audio device; nothing else touches them.
+- **Kotlin holds no game state.** It passes events in and shows what comes out. Everything a
+  recording depends on (what is recorded, when it splits, what a rewind keeps) is decided in
+  Rust and tested on the host.
+- **Android-only code is three small islands**, behind `target_os = "android"`:
+  `jni.rs`'s `android` module (the context for audio, the window from a `Surface`),
+  `display::window` (the `ANativeWindow` target) and `audio`'s `device` module (cpal).
+  Everything else builds and runs on every desktop target, which is how CI tests it.
+
+### Decisions built in
+
+| Decision | Choice | Where |
+|---|---|---|
+| Recording | Always, while playing. A recording starts on resume and finishes on pause, on the app going to the background, on close, and every 5 minutes (`SPLIT_SECONDS`), where the next starts at once from the current state | `runtime.rs` |
+| Desync checks | Every 60 frames (`CHECKS_EVERY`), fixed, shown read-only in Settings | `config.rs` |
+| Cores | Bundled in a locally built APK that is never distributed. CI builds the APK without cores and uploads no APK | `android/app/build.gradle.kts`, ["Cores and licences"](#cores-and-licences) |
+| Player, license | Required in Settings before the first game; never defaulted | `Settings.kt`, `HomeActivity.play` |
+| Rewind length | Asked per game on its first play, then stored | `HomeActivity.askRewindSeconds` |
+| Screen | Portrait. The game is at the top at full width (or a whole-number scale); the bottom is free for the controller | `PlayActivity.layoutSurface`, ["Display"](#display) |
+| Hotkeys | Controller buttons no game here uses: L3 pauses, R3 rewinds; a tap on the screen pauses | `bindings.rs` |
+| Uploads | HTTPS to the paired Mac with a pinned certificate and a token; deleted on the phone only once verified | docs/upload.md |
+
+## JNI contract
+
+`Native.kt` declares and `crates/gth-android/src/jni.rs` exports the same functions, in the
+same order. **Change `Native.kt`, `jni.rs` and this table together.**
+`crates/gth-android/tests/contract.rs` fails when the two files' function names or parameter
+counts differ; the
+types are checked by review (each export's doc comment quotes its Kotlin signature).
+
+Every function throws `NativeException` (its message is for the player) and returns the
+type's zero when it fails; a Rust panic is caught at the boundary and thrown the same way.
+
+| `Native.` | Does | Blocks? | Thread |
+|---|---|---|---|
+| `setContext(context)` | Once per process (`GthApp`): gives the audio device the JVM and the application context | no | UI |
+| `checksEvery(): Int` | The fixed desync-check interval | no | any |
+| `splitSeconds(): Int` | The fixed split interval | no | any |
+| `buildInfo(): String` | The harness build as JSON (`gth_build_info`) | no | any |
+| `library(queryJson): String` | The game list with what each game still needs, as JSON (below) | yes: hashes ROMs and cores | worker |
+| `open(configJson): Long` | Loads the game and its resume state, starts the game thread **paused**, returns the handle. Throws if a game is open | yes: finds the ROM by hash, loads the core | worker |
+| `close(handle)` | Pauses, stops the thread, unloads the core. Unread events are dropped | yes | worker |
+| `setSurface(handle, surface, width, height)` | Frames are shown on it from the next one (the current one at once while paused), scaled for a view of `width` x `height` pixels (`surfaceChanged`'s). Called again on every resize | no | UI |
+| `clearSurface(handle)` | Releases the window | yes, until released | UI (`surfaceDestroyed`) |
+| `controllerAdded(handle, deviceId, name)` | Loads the model's bindings file (writes the template if new). Throws on an invalid file | no | UI |
+| `controllerRemoved(handle, deviceId)` | Releases what it held | no | UI |
+| `key(handle, deviceId, keyCode, down): Boolean` | A `KeyEvent`. `false`: not consumed, Android handles it | no | UI |
+| `axes(handle, deviceId, x, y, z, rz, hatX, hatY): Boolean` | A joystick `MotionEvent`'s six axes, as Android reports them (y down). `false`: unknown controller | no | UI |
+| `pause(handle)` | Stops play. Returns once the recording is finished and the resume state saved | yes | UI (`onPause`) |
+| `resume(handle)` | Starts play and a recording, or goes on after a rewind | no | UI |
+| `rewind(handle)` | Rewinds the running recording and pauses | no | UI |
+| `events(handle): String` | What happened since the last call, as JSON lines (below) | no | UI |
+
+**Handles.** `open` returns a handle that every later call takes. Handles are never reused,
+so a call that outlives its game (a late callback after `close`) throws instead of touching
+the next game.
+
+**`open`'s `configJson`** (`OpenConfig` in `config.rs`; built by `Storage.openConfigJson`).
+Every field is required; an unknown field is refused.
+
+| Field | Meaning |
+|---|---|
+| `game_id` | The game's directory under `games_dir` |
+| `games_dir`, `data_dir`, `rom_dir`, `lock` | As a desktop `--games-dir`, `--data-dir` (`cores/`, `system/`), `--rom-dir` and `--lock` |
+| `recordings_dir` | Where recordings are written and wait for upload |
+| `states_dir` | Resume states |
+| `bindings_dir` | `gamepad-<name>.toml` files |
+| `player`, `license` | Into every recording; empty is refused |
+| `rewind_seconds` | 0 to 600; 0 turns rewinds off |
+
+How the picture is scaled (`full_width` or `integer`) is the app's setting alone and is not
+passed: the native side always posts the largest whole-number scale that fits the view it
+is given (see "Display").
+
+**`library`'s `queryJson`** is `games_dir`, `data_dir`, `rom_dir`, `lock` and `states_dir`.
+It returns an array of `GameStatus` (`library.rs`, `GameStatus.kt`): `id`, `core`,
+`content_file`, `has_content`, `missing_parents`, `missing_bios`, `has_core`, `core_pinned`,
+`has_resume`, `error`. A game is ready when it has its content, its core and nothing
+missing; that is found exactly as `open` finds it, so a ready game opens.
+
+### Events
+
+`Native.events` returns one JSON object per line, oldest first (`events.rs`,
+`NativeEvent.kt`). A `type` the app doesn't know is skipped. The Rust and Kotlin tests
+assert the same literal lines, so a change on one side fails a test.
+
+| `type` | Fields | The app |
+|---|---|---|
+| `video` | `width`, `height` (the shown picture, cropped and rotated), `aspect` (width / height to show it at) | lays the `SurfaceView` out |
+| `paused` | `paused` | shows or hides the pause menu |
+| `recording_started` | `dir` | (a REC mark: B3) |
+| `recording_finished` | `dir`: a complete recording | queues it for upload |
+| `rewound` | `from`, `to` (frames), `cause` (`lives` or `manual`), `clip`: a complete recording | queues the clip, shows "rewound" |
+| `resume_discarded` | `reason` | tells the player the game starts from the beginning |
+| `stats` | `frames`, `late_frames`, `audio_underruns` since open; sent with every pause | (E1's numbers) |
+| `warning` | `message` | shows it; play goes on |
+| `fatal` | `message`: the game thread panicked and is gone. Sent once, followed by the recording's `recording_finished` when it could still be finished | shows it and closes |
+
+## Threading
+
+| Thread | Runs | May block on |
+|---|---|---|
+| UI | Activities, every `Native` call except the three slow ones, the event poll (every 100 ms while Play is shown) | `pause` and `clearSurface` only, each for less than a frame plus a recording's finish |
+| `GthApp.gameWorker`, one for the process | `Native.open`, `Native.close`, in the order queued: a close queued by a screen that is going away runs before the next screen's open | core load |
+| Home's worker | `Native.library` | file hashing |
+| `gth-game` (Rust) | The game loop: one frame, then sleep until the next is due. Paused, it sleeps on its command channel and uses no CPU | nothing while running; disk when a recording starts, finishes or rewinds |
+| Audio callback (cpal/AAudio) | `Queue::fill`: lock, copy, return | the queue's mutex, held by the game thread for one frame's push |
+| WorkManager | `UploadWorker` | the network |
+
+Rules:
+
+- **Input never blocks the game thread.** `key` and `axes` update the controllers' state
+  under a mutex only the UI thread takes, and publish the resulting RetroPad mask to an
+  atomic. The game thread reads the atomic once at the start of each frame.
+- **Commands are handled between frames**, in order. `pause`, `clearSurface` and `close`
+  wait for theirs, because their callers need the effect before they return (`onPause` may
+  be the last code the process runs; `surfaceDestroyed` must not return while the window is
+  in use).
+- **The game thread never calls into Java.** It has no `JNIEnv`. Everything the app must
+  know goes through the event queue.
+- **The window belongs to the game thread** from `setSurface` until `clearSurface` returns.
+- **A panic on the game thread** (in the display, audio or session code; one inside a
+  libretro callback aborts the process, as on the desktop) **is caught there** and reported
+  as `fatal`; the thread then
+  finishes the recording and saves the resume state if it still can, and exits. After that
+  `pause`, `clearSurface` and `close` return at once.
+- **A pause releases what the controllers hold** (the key-ups may never arrive) and keeps
+  the controllers: `controllerAdded` is needed once per connection, not after a pause.
+
+## Runtime
+
+*Owner: B2b (`crates/gth-android/src/*`). The portable part below is implemented and
+host-tested; B2b's work is the device half and the open questions marked `TODO(B2b)`.*
+
+The loop (`runtime.rs`, `Game::frame`): read the mask; `Session::run_frame` (emulate and
+record); forward the session's events; take the frame's audio into the queue; show the
+frame; split if due; sleep until the next frame is due (`Game::pace`).
+
+**States** (`runtime.rs`, `State`):
+
+| State | Frames | Recording | Left by |
+|---|---|---|---|
+| `Paused` (at open) | none | none open | `resume`: a new recording starts from the current state |
+| `Running` | at the core's rate | open | `pause`, the pause hotkey, the app going to the background, a failed write: the recording is finished and the resume state saved. A rewind (a death, or the hotkey or button): `Held` |
+| `Held` | none | **stays open** | `resume`: goes on in the same recording. `pause`: finishes it |
+
+A rewind is the one pause that keeps the recording open, so a credit stays one recording
+across its deaths, as on the desktop (docs/human-play.md, "Rewind"). The clip is complete
+on disk when `rewound` is sent.
+
+**Splits.** Every `SPLIT_SECONDS` of frames the running recording is finished and the next
+started between two frames, so they hold consecutive frames. A killed process loses at most
+one split. Open (`TODO(B2b)` at `Game::split`): a split empties the session's rewind ring.
+
+**Pacing** is a sleep to the next frame's deadline at the core's own rate
+(`av_info().fps`); more than a frame behind, the loop skips ahead and counts a late frame
+rather than running frames in a burst. No frame is dropped or doubled for the display or
+for audio. Open (`TODO(B2b)` at `Game::pace`): whether `sleep`'s jitter is visible on the
+phone.
+
+**Recording names** restart their counter with each open (`TODO(B2b)` at `Game::resume`):
+reopening a game within one second in the same process makes the first name clash.
+
+**What B2b does on the phone** (each with the user present, results into this section):
+the window target shows the right colours with no skew or tearing; sound plays and its
+latency is reported; a low-latency stream is requested; the stream recovers when headphones
+are unplugged; ALE games (no sound) stay silent without a warning; `setContext` twice is
+harmless; late frames and underruns over a 20-minute session per core.
+
+### Display
+
+`display.rs`. The shown picture is the core's frame with the game's `crop` applied and
+rotated for a vertical game, as on the desktop (docs/human-play.md, "Display"). Scaling is
+shared:
+
+1. **Rust** scales by the largest whole number that fits the view's width
+   (`buffer_scale`) and posts that buffer (`Target::present`), so pixels stay sharp.
+2. **Kotlin** sizes the `SurfaceView` from the `video` event: the full width at `aspect`
+   (the default), or in integer mode exactly the buffer's size, centred. Always at the top.
+3. **Android's compositor** stretches the buffer to the view: less than one whole step in
+   full-width mode, nothing in integer mode.
+
+`aspect` is the core's display aspect ratio carried through crop and rotation
+(`shown_aspect`): a 4:3 game's pixels are rarely square. The crop is display-only and never
+changes a recording.
+
+### Audio
+
+`audio.rs`. The core's samples are resampled to the device's rate with the desktop's rate
+control (`gth_play::audio`), aiming to keep `TARGET_SECONDS` (50 ms) queued; the device's
+callback pulls from the queue and counts what it didn't get (underruns). The device stops
+while paused and the queue is cleared. A core with no sound (ALE) opens no device.
+
+### Bindings
+
+`bindings.rs`, `keys.rs`. One `gamepad-<name>.toml` per controller model in the bindings
+directory, the desktop's file (docs/human-play.md, "Bindings") with Android's `KeyEvent`
+names (`BUTTON_A`, `DPAD_UP`, ...) and a `[hotkeys]` table (`pause`, `rewind`). It is
+written from a commented template the first time a model connects. `deadzone`,
+`diagonal_degrees` and `sticks` are required, as on the desktop.
+
+A d-pad works whether the controller reports it as keys (`DPAD_*`) or as hat axes; both
+and the sticks are OR-ed into one mask and opposite directions cancel. Android's y axes
+point down; Rust flips them (Kotlin passes what Android reports). A hotkey can't share a
+button with another hotkey or a RetroPad button, never reaches the core, and fires once per
+press. Edit a file with `adb shell run-as io.github.zoeyyoussef.gth` (a debug build).
+
+### Resume
+
+`resume.rs`. On every pause and on close, the core's savestate is saved to
+`states/<game>.resume` with `<game>.resume.toml` (the core's `library_version`, the file's
+SHA-256, the time). `open` loads it before any recording starts. A state from another core
+version, a damaged file or one the core refuses is deleted, the core is reset, and
+`resume_discarded` says why. It is derived from the ROM, so it never leaves the phone, and
+it is not part of any recording: every recording starts from its own savestate, so a lost
+resume state costs the player their place, never data.
+
+## Screens
+
+*Owner: B3 (`android/`). The navigation and data flow below are implemented; the looks,
+the device behaviour and the items marked `TODO(B3)` are B3's.*
+
+| Screen | Shows | Does |
+|---|---|---|
+| Home (`HomeActivity`) | "Continue <last game>", the upload count, every game with what it lacks, where ROMs go | Starts a game; first sends the player to Settings if player or license is empty, and asks the game's rewind length if it was never chosen |
+| Play (`PlayActivity`) | The game at the top; the pause menu (Resume, Rewind, Quit) at the bottom | Passes the surface, keys, axes and lifecycle to `Native`; reacts to events |
+| Settings (`SettingsActivity`) | Player, license, scaling, the fixed recording constants, the pairing | Saves them |
+| About (`AboutActivity`) | The build; licence notices (`TODO(B3)`) | |
+
+**Lifecycle.** `onPause` calls `Native.pause` first, which returns only when the recording
+and the resume state are on disk, then queues what finished. Coming back never resumes by
+itself: the player presses Resume (or the pause hotkey). The game runs only while the
+screen is in front: a load that finishes while the app is in the background stays paused,
+and one that finishes after the player quit is closed at once. Quitting queues the close
+in `onPause` (`onDestroy` can come after the next game's screen has started), on the one
+worker every open also runs on, so the next open always finds the core unloaded. Folding the phone must pause (`TODO(B3)`: `onConfigurationChanged`).
+
+### File layout
+
+`Storage.kt` makes and names it:
+
+```
+<filesDir>/                            app-internal
+  games/<id>/game.toml                 from the APK's assets, copied on install or update
+  cores.lock                           likewise
+  data/cores/<core>_libretro.so        symlinks to the cores bundled in the APK
+  data/system                          symlink to the external system/
+  recordings/<name>.gthrec/            until the Mac reports them verified
+  states/<id>.resume, <id>.resume.toml
+  bindings/gamepad-<name>.toml
+  pairing.json                         written by `gth receive pair --adb`
+/sdcard/Android/data/io.github.zoeyyoussef.gth/files/    adb pushes here, no permission needed
+  roms/                                the user's ROMs (found by hash, any names)
+  system/                              BIOS files, by game.toml's names
+```
+
+ROMs and BIOS files are put there only by the user's hand (`adb push`), never by the app,
+CI or a worker (docs/roms.md).
+
+## Building
+
+*Owner: B3.*
+
+- **CI** (`.github/workflows/ci.yml`): job `android` installs the pinned NDK
+  (`.github/actions/android-ndk`), runs clippy on `gth-android` for
+  `aarch64-linux-android`, builds `libgth_android.so` and checks it is an arm64 ELF that
+  exports the JNI functions. Job `android-app` builds the Kotlin app with Gradle
+  (`assembleDebug`, lint, JVM unit tests) **without cores and without the native library**
+  (`-Pgth.native=skip`), and uploads nothing: the APK is never an artifact.
+- **On the Mac**: a core-bundled APK is built locally (`TODO(B3)`: the exact steps, the SDK
+  and NDK it needs and their sizes, the signing key, and installing over adb):
+  `./gradlew assembleDebug -Pgth.coresDir=<dir of android core builds>` from `android/`.
+  Keep Gradle under the Mac's 6 GB cap (`gradle.properties` sets the daemon's heap) and
+  don't run it beside another heavy build.
+- **Checking the Android-only Rust without an NDK**: `rustup target add
+  aarch64-linux-android`, then
+  `ZSTD_SYS_USE_PKG_CONFIG=1 PKG_CONFIG_ALLOW_CROSS=1 cargo clippy --target aarch64-linux-android -p gth-android -- -D warnings`
+  (with `brew install zstd pkg-config`). It type-checks and lints, which needs no linker;
+  the pkg-config variables only stop `zstd-sys` from compiling C for a target the Mac has no
+  compiler for. Give it its own `CARGO_TARGET_DIR`.
+
+Gradle tasks the app module adds (`android/app/build.gradle.kts`): `syncGthAssets` (the
+repo's `games/*/game.toml` and `cores.lock` into the APK's assets), `cargoNdk`
+(`libgth_android.so` for arm64), `bundleCores` (with `-Pgth.coresDir`).
+
+### Cores and licences
+
+*Owner: B3 (the build and the notices), B1 (publishing the android core builds).*
+
+No core binary is in git or in any CI artifact. `bundleCores` packages the android core
+builds from a local directory as `lib<core>_libretro.so`; the installer extracts them, and
+`Storage.linkCores` links them to where the Rust side looks (`data/cores/`). A bundled APK
+contains GPL-2.0 cores (mednafen_pce_fast, fceumm, ALE) and non-commercial ones (FBNeo,
+Genesis Plus GX): it is built on the user's Mac for the user's phone and never distributed.
+The About screen shows the notices and source links (`TODO(B3)`).
+
+A recording keeps `[core.lock]` only when the loaded core is the build `cores.lock` pins
+for `aarch64-linux-android` (`core_pinned` in the game list).
+
+### Signing
+
+*Owner: B3.* `TODO(B3)`: a stable debug key so installs update in place.
+
+## Upload
+
+*Owner: B5 (`android/.../upload/`, the Settings and Home parts that show it).*
+
+The protocol, pairing and security are in docs/upload.md. In the app:
+
+- `UploadQueue.enqueue` is called for every `recording_finished` and every `rewound` clip.
+  The recordings directory is the queue's truth; WorkManager only schedules.
+- `UploadWorker` runs one recording through the protocol (its class comment lists the
+  steps) on an unmetered network with exponential backoff. **The phone deletes a recording
+  only when the Mac reports it `verified`.** `desynced` and `unverifiable` recordings stay
+  until the user clears them.
+- `Protocol.kt` holds the client's constants and checks, with the same test vectors as the
+  Mac's (`ProtocolTest.kt`, `tests/test_receive.py`).
+
+`TODO(B5)`: the HTTPS client with the pinned certificate, discovery, the worker's steps,
+the per-recording status file and the counts on Home.
+
+## Tests
+
+| What | Where | Runs |
+|---|---|---|
+| Key table, bindings, pads, input, config, events, display maths, audio queue | unit tests in `crates/gth-android/src/*` | `cargo test`, every OS |
+| The game thread on the test core: splits that each replay, pause making everything durable, the resume state (kept, refused when stale or damaged), a rewind holding the recording open, the display target, a panic on the thread reported as `fatal` with the recording kept | `crates/gth-android/tests/testcore.rs` | `cargo test`, every OS |
+| `Native.kt` and `jni.rs` declare the same functions with as many parameters | `crates/gth-android/tests/contract.rs` | `cargo test`, every OS |
+| The Android-only Rust compiles and lints; the library links and exports the JNI functions | CI job `android` | Linux |
+| Event and game-list parsing, the upload protocol's client side | `android/app/src/test/` (JVM) | CI job `android-app` |
+| The upload protocol's server side | `tests/test_receive.py` | pytest, every OS |
+| The window, sound, controllers, the lifecycle, an upload | by hand on the phone (B2b, B3, B5), then E1's checklist | the user |
+
+Nothing here needs a ROM or a real core in CI: the test core stands in.
+
+## File ownership
+
+So the remaining tasks run in parallel without meeting in a file. A task that needs a
+change outside its files asks the supervisor.
+
+| Task | Owns | Must not touch |
+|---|---|---|
+| B2b: runtime on the phone | `crates/gth-android/src/*` and `tests/*`; this document's "Runtime" section (with Display, Audio, Bindings, Resume) | `android/`, `Cargo.lock` (no new dependencies) |
+| B3: app shell and APK | `android/` except `upload/`; the `android-app` job in `ci.yml`; this document's "Screens", "File layout", "Building", "Cores and licences", "Signing"; `docs/development.md` | `crates/`, `android/.../upload/` |
+| B5: upload client | `android/app/src/{main,test}/kotlin/.../upload/`; the upload parts of `HomeActivity` and `SettingsActivity` marked `TODO(B5)` (after B3 lands); this document's "Upload" | `crates/`, `python/` |
+| C1: receiver | `python/gtharness/receive.py`, `tests/test_receive.py`, `docs/upload.md`, `pyproject.toml`, `uv.lock` (`cryptography`) | `android/`, `crates/` |
+| B1: publish the android cores | `cores.yml`, `cores.lock`, `python/gtharness/cores.py`, `docs/cores.md` | everything above |
+| E1: acceptance | "Device checklist" below | code |
+
+Shared, change together and say so in the task report: the JNI contract (`Native.kt`,
+`jni.rs`, this document's table) between B2b and B3; the events (`events.rs`,
+`NativeEvent.kt`) between B2b and B3; the protocol (docs/upload.md, `receive.py`'s
+constants, `Protocol.kt`) between B5 and C1.
+
+## Device checklist
+
+*Owner: E1.* Not started: the user's checklist and the results (latency, late frames,
+underruns per core, every controller button and both d-pad forms, Continue-to-play time)
+go here.

@@ -76,3 +76,64 @@ jobs:
 
       - name: pytest
         run: uv run --locked pytest
+
+  # The Android app's native half for the phone's target (docs/android.md, "Building"): the
+  # host jobs above already build, lint and test the same crate for the desktop targets, so
+  # this job is about the lines behind `target_os = "android"` and about linking.
+  android:
+    name: android (aarch64)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/android-ndk
+
+      # The target isn't in rust-toolchain.toml, so desktop machines don't install it.
+      - name: Install the pinned Rust toolchain and the android target
+        run: rustup toolchain install && rustup target add aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      # Plain environment variables rather than cargo-ndk: this job needs nothing cargo-ndk
+      # adds (it lays out jniLibs, which is Gradle's task), and one tool less is pinned.
+      - name: Point cargo and cc at the NDK's clang
+        run: |
+          bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$bin/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          test -x "$clang"
+          {
+            echo "CC_aarch64_linux_android=$clang"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$clang"
+            echo "NDK_BIN=$bin"
+          } >> "$GITHUB_ENV"
+
+      - name: cargo clippy (android)
+        run: cargo clippy --locked --target aarch64-linux-android -p gth-android -- -D warnings
+
+      - name: cargo build (android)
+        run: cargo build --locked --release --target aarch64-linux-android -p gth-android
+
+      # The library the app loads: an arm64 ELF exporting the JNI functions, needing only
+      # libraries every phone has (no libc++_shared to bundle).
+      - name: Check libgth_android.so
+        run: |
+          so=target/aarch64-linux-android/release/libgth_android.so
+          # Into files first: `grep -q` closing a pipe early fails the step under pipefail.
+          "$NDK_BIN/llvm-readelf" -h "$so" > "$RUNNER_TEMP/header.txt"
+          grep -q 'Machine:.*AArch64' "$RUNNER_TEMP/header.txt"
+          "$NDK_BIN/llvm-nm" -D --defined-only "$so" > "$RUNNER_TEMP/exports.txt"
+          for name in open close setSurface key events; do
+            grep -q " T Java_io_github_zoeyyoussef_gth_Native_$name\$" "$RUNNER_TEMP/exports.txt"
+          done
+          "$NDK_BIN/llvm-readelf" -d "$so" > "$RUNNER_TEMP/dynamic.txt"
+          grep NEEDED "$RUNNER_TEMP/dynamic.txt"
+          if grep -q 'libc++_shared' "$RUNNER_TEMP/dynamic.txt"; then
+            echo "libgth_android.so needs libc++_shared, which the APK doesn't bundle" >&2
+            exit 1
+          fi

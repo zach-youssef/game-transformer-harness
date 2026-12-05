@@ -625,6 +625,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "gth-android"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "gth-build-info",
+ "gth-config",
+ "gth-core",
+ "gth-frame",
+ "gth-play",
+ "gth-record",
+ "gth-test-support",
+ "jni",
+ "ndk",
+ "ndk-context",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "gth-build-info"
 version = "0.1.0"
 

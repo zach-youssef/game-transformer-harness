@@ -1,0 +1,41 @@
+[package]
+name = "gth-android"
+description = "The Android play app's native half: gth-play's session behind a JNI contract (docs/android.md)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib: `libgth_android.so`, loaded by the app (`Native.kt`). rlib: host tests and docs.
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true
+
+# Every dependency of the Android app's native half is declared here, by the scaffold
+# (docs/android.md, "File ownership"): later tasks fill in code and add none, so they never
+# meet in Cargo.lock.
+[dependencies]
+gth-build-info = { path = "../gth-build-info" }
+gth-config = { path = "../gth-config" }
+gth-core = { path = "../gth-core" }
+gth-frame = { path = "../gth-frame" }
+gth-play = { path = "../gth-play", default-features = false }
+gth-record = { path = "../gth-record" }
+# Builds on every target (a desktop JVM has JNI too), so the exports are checked by host CI.
+jni = "0.22.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The versions gth-play's cpal already brings on Android, so nothing new enters Cargo.lock.
+cpal = "0.18.2"
+ndk = { version = "0.9.0", features = ["api-level-26", "nativewindow"] }
+ndk-context = "0.1.1"
+
+[dev-dependencies]
+gth-test-support = { path = "../gth-test-support" }
