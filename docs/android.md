@@ -14,21 +14,35 @@ lists every open item with its contract and test.
 
 ## Architecture
 
-```
-Kotlin (android/, UI thread)            Rust (crates/gth-android)              threads
-────────────────────────────            ─────────────────────────              ───────
-HomeActivity ── Native.library ───────▶ library.rs  (configs, hashes; no core)  caller's
-PlayActivity ── Native.open ──────────▶ runtime.rs  Runtime::open               caller's (worker)
-   │  setSurface / clearSurface ─────▶    commands ─────────────┐
-   │  pause / resume / rewind ───────▶    (channel)             ▼
-   │  key / axes / controllerAdded ──▶ input.rs ── atomic mask ─▶ Game loop      "gth-game"
-   │                                                             │  gth_play::Session (core,
-   │                                                             │    recorder, rewinds)
-   │                                                             │  display.rs ─▶ ANativeWindow
-   │                                                             │  audio.rs ───▶ queue ─▶ cpal  audio callback
-   └── Native.events (polled) ◀──────── events.rs ◀──────────────┘
-UploadQueue ◀── RecordingFinished / Rewound (a complete directory on disk)
-   └─ UploadWorker ── HTTPS ──▶ gth receive on the Mac (docs/upload.md)        WorkManager's
+```mermaid
+flowchart TB
+  subgraph kotlin["Kotlin (android/, UI thread)"]
+    home[HomeActivity]
+    play[PlayActivity]
+    queue[UploadQueue]
+    worker["UploadWorker (WorkManager's threads)"]
+  end
+  subgraph rust["Rust (crates/gth-android)"]
+    library["library.rs: configs, hashes, no core (caller's thread)"]
+    runtime["runtime.rs: Runtime::open (caller's thread, a worker)"]
+    input[input.rs]
+    game["Game loop (thread gth-game): gth_play::Session (core, recorder, rewinds)"]
+    display[display.rs]
+    audio[audio.rs]
+    events[events.rs]
+  end
+  home -- Native.library --> library
+  play -- Native.open --> runtime
+  play -- "setSurface / clearSurface, pause / resume / rewind: commands (channel)" --> game
+  play -- "key / axes / controllerAdded" --> input
+  input -- atomic mask --> game
+  game --> display --> window[ANativeWindow]
+  game --> audio -- queue --> cpal["cpal (audio callback thread)"]
+  game --> events
+  events -- "Native.events (polled)" --> play
+  events -- "RecordingFinished / Rewound (a complete directory on disk)" --> queue
+  queue --> worker
+  worker -- HTTPS --> mac["gth receive on the Mac (docs/upload.md)"]
 ```
 
 - **One game, one core, one thread.** A process loads one libretro core
