@@ -1,0 +1,11 @@
+# Gradle and Android Studio outputs. Native libraries (the app's own and the cores) are
+# build outputs too, under app/build/, and *.so is ignored repo-wide.
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+# A signing key never enters git (docs/android.md, "Signing").
+*.jks
+*.keystore

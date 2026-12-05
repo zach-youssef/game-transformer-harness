@@ -137,3 +137,28 @@ jobs:
             echo "libgth_android.so needs libc++_shared, which the APK doesn't bundle" >&2
             exit 1
           fi
+
+  # The Kotlin app (docs/android.md, "Building"): compiled, linted and unit-tested without
+  # cores and without the native library. No APK is uploaded, ever: a core-bundled APK is
+  # built locally and never distributed (docs/android.md, "Cores and licences").
+  android-app:
+    name: android app (Gradle)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+
+      # gradle-wrapper.jar is a committed binary that runs before anything else: check it
+      # is one of Gradle's own releases. (The distribution it downloads is checked against
+      # distributionSha256Sum in gradle-wrapper.properties.)
+      - uses: gradle/actions/wrapper-validation@v6
+
+      # The runner's own JDK 21 and Android SDK (ANDROID_HOME); Gradle itself comes from the
+      # committed wrapper.
+      - name: Gradle build, lint and unit tests
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          ./gradlew --no-daemon -Pgth.native=skip assembleDebug lintDebug testDebugUnitTest

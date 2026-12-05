@@ -173,6 +173,7 @@ How `gth-core` keeps that safe (`crates/gth-core/src/host.rs`, `core.rs`):
 ```
 crates/            Rust workspace members (gth-*)
 python/gtharness/  Python package; maturin builds _native into it
+android/           the Android app's Gradle project (Kotlin; docs/android.md)
 games/             one directory per game with its game.toml (docs/games.md)
 tests/             Python tests (pytest); Rust tests live in their crates
 scripts/           build-core.sh, the cores workflow's build recipe; check-glibc.sh, the Linux

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Uploads to the Mac's receiver on the LAN (docs/upload.md). Nothing else uses the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <uses-feature
+        android:name="android.hardware.gamepad"
+        android:required="false" />
+
+    <!-- allowBackup is off: recordings' start states and the resume states are derived from
+         ROMs, which never leave the phone except to the paired Mac (docs/roms.md). -->
+    <application
+        android:name=".GthApp"
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:theme="@android:style/Theme.Material.NoActionBar"
+        tools:ignore="DataExtractionRules,MissingApplicationIcon">
+
+        <activity
+            android:name=".ui.HomeActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Portrait only: the controller clips to the phone held upright. configChanges lists
+             what must not recreate the activity mid-game: a controller connecting (keyboard,
+             navigation) and the phone folding (the screen ones). -->
+        <activity
+            android:name=".ui.PlayActivity"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode"
+            android:screenOrientation="portrait"
+            tools:ignore="DiscouragedApi,LockedOrientationActivity" />
+
+        <activity android:name=".ui.SettingsActivity" />
+        <activity android:name=".ui.AboutActivity" />
+    </application>
+</manifest>

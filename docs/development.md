@@ -52,6 +52,11 @@ cargo check -p gth-play --no-default-features   # without its desktop feature (d
 - On Linux, `gth-play` (docs/human-play.md) needs the ALSA and udev headers to build:
   `sudo apt-get install libasound2-dev libudev-dev` (CI installs them). macOS and Windows
   need nothing extra.
+- CI's `android` job builds and lints `gth-android` for `aarch64-linux-android` with the
+  pinned NDK (`.github/actions/android-ndk`), and `android-app` builds the Kotlin app in
+  `android/` with its committed Gradle wrapper (docs/android.md, "Building", which also has
+  the command that checks the Android-only Rust on a Mac without an NDK). Neither uploads an
+  APK. Gradle and its plugin and library versions follow the two-week rule too.
 - The cores workflow (`.github/workflows/cores.yml`) builds the real cores in `cores.lock`
   when the lock or the build script changes, and publishes them from main only
   (docs/cores.md). Its harness setup (`.github/actions/harness`) repeats CI's setup-uv and uv
