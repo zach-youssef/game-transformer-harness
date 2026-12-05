@@ -3,6 +3,7 @@ package io.github.zoeyyoussef.gth.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -13,6 +14,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import io.github.zoeyyoussef.gth.GameStatus
+import io.github.zoeyyoussef.gth.Library
 import io.github.zoeyyoussef.gth.Native
 import io.github.zoeyyoussef.gth.NativeException
 import io.github.zoeyyoussef.gth.Settings
@@ -76,8 +78,9 @@ class HomeActivity : Activity() {
         // TODO(B5): the full counts (queued, uploaded, verified, desynced) and a tap
         // through to each desync's detail.
         views += text("${counts.queued} recordings waiting for the Mac")
-        // TODO(B3): hide the test core's game outside debug builds; sort ready games first.
-        for (game in games) {
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val shown = Library.shown(games, debuggable)
+        for (game in shown) {
             val missing = game.missing()
             if (missing == null) {
                 views += button(game.id + if (game.hasResume) " (resume)" else "") { play(game) }
@@ -85,9 +88,16 @@ class HomeActivity : Activity() {
                 views += text("${game.id}: $missing")
             }
         }
-        // TODO(B3): where ROMs go, with the exact command, when any is missing:
-        // `adb push <rom> ${storage.romDir}/` (and BIOS files to ${storage.systemDir}/).
-        views += text("ROMs: adb push <file> ${storage.romDir.path}/")
+        val pushes = Library.pushCommands(shown, storage.romDir.path, storage.systemDir.path)
+        views += if (pushes.isEmpty()) {
+            text("ROMs go in ${storage.romDir.path}/ (adb push; any file name)")
+        } else {
+            // Selectable, so the command can be copied to the Mac.
+            text(
+                "From the Mac, with the phone on USB (a ROM may have any name; " +
+                    "the app finds it by its hash):\n\n" + pushes.joinToString("\n"),
+            ).also { it.setTextIsSelectable(true) }
+        }
         views += button("Settings") { startActivity(Intent(this, SettingsActivity::class.java)) }
         views += button("About and licences") {
             startActivity(Intent(this, AboutActivity::class.java))
