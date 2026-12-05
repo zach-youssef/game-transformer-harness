@@ -23,15 +23,39 @@ object Protocol {
     private val HEX64 = Regex("^[0-9a-f]{64}$")
 
     /** Lowercase hex SHA-256. */
-    fun sha256(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    fun sha256(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    /** Lowercase hex SHA-256 of [file], read in blocks: a start state is megabytes. */
+    fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return hex(digest.digest())
+    }
+
+    fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     /**
-     * A recording's key: the SHA-256 of its `meta.toml` bytes. meta.toml holds the SHA-1s of
-     * the other files and is written last, so the key names exactly one complete recording
-     * and uploading it twice is the same request twice.
+     * A recording's key: the SHA-256 of its key manifest, one line `<name> <sha256>\n` per
+     * file in [FILE_NAMES] order (docs/upload.md). Every byte of every file is in it, so the
+     * key names exactly one complete recording and uploading it twice is the same request
+     * twice. (meta.toml alone wouldn't do: it holds no hash of inputs.bin or checks.bin.)
      */
-    fun recordingKey(metaToml: ByteArray): String = sha256(metaToml)
+    fun recordingKey(sha256ByName: Map<String, String>): String {
+        require(sha256ByName.keys == FILE_NAMES.toSet()) { "a key covers all five files" }
+        require(sha256ByName.values.all { isKey(it) }) { "file hashes are lowercase hex" }
+        return sha256(keyManifest(sha256ByName).toByteArray(Charsets.UTF_8))
+    }
+
+    /** The text [recordingKey] hashes. */
+    fun keyManifest(sha256ByName: Map<String, String>): String =
+        FILE_NAMES.joinToString("") { name -> "$name ${sha256ByName.getValue(name)}\n" }
 
     fun isKey(text: String): Boolean = HEX64.matches(text)
 

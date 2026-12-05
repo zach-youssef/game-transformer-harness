@@ -3,6 +3,7 @@ package io.github.zoeyyoussef.gth.upload
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -13,12 +14,30 @@ import org.junit.Test
  */
 class ProtocolTest {
     @Test
-    fun theKeyIsTheSha256OfMetaToml() {
+    fun theKeyIsTheSha256OfTheKeyManifest() {
+        val empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val allEmpty = Protocol.FILE_NAMES.associateWith { empty }
+        assertEquals(
+            "5ac6fd4c0fefbf2e55f03e007355e4f25ba09bcfeaa5956d46d817c01d7552ed",
+            Protocol.recordingKey(allEmpty),
+        )
+        assertEquals(
+            "game.toml $empty\nstart.state $empty\ninputs.bin $empty\n" +
+                "checks.bin $empty\nmeta.toml $empty\n",
+            Protocol.keyManifest(allEmpty),
+        )
+        // Any file's bytes change the key, not only meta.toml's.
+        val other = allEmpty + ("inputs.bin" to Protocol.sha256("abc".toByteArray()))
+        assertNotEquals(Protocol.recordingKey(allEmpty), Protocol.recordingKey(other))
+    }
+
+    @Test
+    fun hashesAreLowercaseHex() {
         assertEquals(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            Protocol.recordingKey("abc".toByteArray()),
+            Protocol.sha256("abc".toByteArray()),
         )
-        assertTrue(Protocol.isKey(Protocol.recordingKey(ByteArray(0))))
+        assertTrue(Protocol.isKey(Protocol.sha256(ByteArray(0))))
         assertFalse(
             Protocol.isKey("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"),
         )

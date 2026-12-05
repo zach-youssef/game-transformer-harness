@@ -38,3 +38,9 @@ __pycache__/
 
 # Savestates are made from a user's ROM (docs/roms.md), wherever they end up.
 *.state
+
+# Exception: the upload tests' recording, made by the CC0 test core (no ROM involved).
+# Listed file by file so nothing else in that directory escapes the rules above.
+!android/app/src/test/resources/upload/testcore-20261205T145333Z-21812-0000.gthrec/checks.bin
+!android/app/src/test/resources/upload/testcore-20261205T145333Z-21812-0000.gthrec/inputs.bin
+!android/app/src/test/resources/upload/testcore-20261205T145333Z-21812-0000.gthrec/start.state

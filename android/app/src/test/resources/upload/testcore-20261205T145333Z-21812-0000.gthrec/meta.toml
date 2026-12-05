@@ -1,0 +1,32 @@
+format_version = 2
+game_id = "testcore"
+game_config_sha1 = "e1495c1628928f73baee03319646fb132ab25c60"
+recorder = "scripted"
+player = "random"
+license = "CC0-1.0"
+created_unix = 1796482413
+fps = 60.0
+frames = 27
+steps = 9
+checks_every = 4
+
+[core]
+name = "gth_testcore"
+library_name = "gth-testcore"
+library_version = "0.1.0"
+
+[content]
+file = "renamed.gthc"
+sha1 = "1a03ac5869e1d56cfd138db9790087dd926c18b3"
+
+[start]
+sha1 = "b4957a3b5c8cd4e24a9e8a0c5dba16a22149a042"
+size = 276
+
+[harness]
+git_dirty = "false"
+git_sha = "5b77dd45d89d9edc0c0eb12a3bf23b07c4ffe04e"
+profile = "debug"
+rustc = "rustc 1.100.0 (0ef1bc386 2026-11-09)"
+target = "aarch64-apple-darwin"
+version = "0.1.0"

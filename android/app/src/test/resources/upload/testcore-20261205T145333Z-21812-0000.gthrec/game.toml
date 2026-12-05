@@ -1,0 +1,82 @@
+core = "gth_testcore"
+settle_frames = 1
+orientation = 90
+crop = [0, 0, 320, 232]
+
+[content]
+file = "testcore.gthc"
+size = 49
+sha1 = "1a03ac5869e1d56cfd138db9790087dd926c18b3"
+crc32 = "5ca42140"
+md5 = "0814d573fe3adc1ae599c65a693aa2c3"
+
+[[content.parents]]
+file = "gth_testcore_parent.zip"
+
+[[content.parents.members]]
+name = "parent.bin"
+size = 53
+sha1 = "4abec8a8f48e9105b1271f938a0df5f88cf2ce7c"
+crc32 = "2e66fc54"
+
+[[bios]]
+file = "gth_testcore_bios.bin"
+size = 53
+sha1 = "4abec8a8f48e9105b1271f938a0df5f88cf2ce7c"
+crc32 = "2e66fc54"
+
+[[bios]]
+file = "gth/gth_testcore_bios.zip"
+
+[[bios.members]]
+name = "bios.bin"
+size = 53
+sha1 = "4abec8a8f48e9105b1271f938a0df5f88cf2ce7c"
+crc32 = "2e66fc54"
+
+[buttons]
+b = "bomb"
+y = "aux1"
+a = "shot"
+x = "aux2"
+r = "shot"
+
+[reset]
+script = [{ press = ["start"], frames = 2 }, { press = ["a"], frames = 3 }, { press = [], frames = 1 }]
+
+[ram.prng]
+memory = "system_ram"
+offset = 4
+size = 4
+encoding = "le"
+swap16 = false
+scale = 1
+
+[ram.prng_swapped]
+address = 4
+size = 4
+encoding = "be"
+swap16 = true
+scale = 1
+
+[ram.score]
+memory = "system_ram"
+offset = 0
+size = 4
+encoding = "bcd"
+swap16 = false
+scale = 1
+
+[ram.score_tens]
+address = 0
+size = 4
+encoding = "bcd"
+swap16 = false
+scale = 10
+
+[episode]
+terminate = "score >= 20 && prng != 0"
+
+[core_options]
+gth_testcore_lag = "on"
+gth_testcore_step = "4"
