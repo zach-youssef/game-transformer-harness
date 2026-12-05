@@ -432,11 +432,16 @@ mod android {
     use crate::display::Target;
     use crate::display::window::WindowTarget;
 
-    // TODO(B2b): check on the phone that sound plays (cpal panics without this context)
-    // and that calling `init` twice (a process whose Application is recreated) is refused
-    // cleanly rather than aborting: `initialize_android_context` asserts it runs once.
+    // TODO(B2b): check on the phone that sound plays (cpal panics without this context).
+    /// Gives `ndk_context` the JVM and the application context, once per process: a later
+    /// call (an `Application` created again in the same process) changes nothing and
+    /// succeeds, because `initialize_android_context` asserts it runs once and the
+    /// application context is the process's for its whole life.
     pub(super) fn init(env: &mut Env<'_>, context: &JObject<'_>) -> Result<(), Failure> {
         static DONE: std::sync::Once = std::sync::Once::new();
+        if DONE.is_completed() {
+            return Ok(());
+        }
         let vm = env.get_java_vm()?;
         // The application context lives as long as the process, and so must this
         // reference: `ndk_context` keeps the raw pointer for good.

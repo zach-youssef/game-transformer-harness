@@ -199,6 +199,8 @@ phone.
 **Recording names** (`<game>-<UTC second>-<pid>-<n>`) number the process's recordings,
 not the session's, so a game closed and opened again within a second never reuses a name.
 
+**`setContext`** initialises `ndk_context` once; a second call changes nothing.
+
 **What B2b does on the phone** (each with the user present, results into this section):
 the window target shows the right colours with no skew or tearing, and follows a fold and
 an unfold; sound plays and its latency is measured; the stream moves to the speaker when
