@@ -14,6 +14,7 @@ schema.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import multiprocessing
@@ -169,7 +170,7 @@ def check_protocol(
                 )
         # Found by SHA-1, so this pins the dump; BIOS files and the core are checked too, so
         # no worker fails on a file that was never there.
-        find_content(config, game_id, rom_dir)
+        found = find_content(config, game_id, rom_dir)
         missing = config.missing_bios(data / "system")
         if missing:
             raise ConfigError(f"{game_id}: BIOS files missing from {data / 'system'}: {missing}")
@@ -185,11 +186,25 @@ def check_protocol(
         library = Path(core_path) if core_path else core_library(data, config.core)
         if not library.is_file():
             raise ConfigError(f"{game_id}: no core library {library} (gth cores fetch)")
-        content = tomllib.loads(config.content_toml)["content"]
-        games[game_id] = {"core": config.core, "content_sha1": content["sha1"]}
+        games[game_id] = {"core": config.core, "content_sha1": content_sha1(config, found)}
     if core_path is not None and len({game["core"] for game in games.values()}) > 1:
         raise ConfigError("--core-path gives one core, and the protocol's games use several")
     return games
+
+
+def content_sha1(config: _native.GameConfig, found: Path) -> str:
+    """The SHA-1 that pins the content ``config`` plays, ``found`` by `find_content`: the
+    config's own, or for an arcade set (`members`, found by name, with no SHA-1 of its own,
+    since its hash depends on how it was packed) the archive's. An ``in_parent`` clone's path
+    doesn't exist, so its parent archive's, as gth-record's `content_identity` pins it in a
+    recording (docs/recording-format.md)."""
+    content = tomllib.loads(config.content_toml)["content"]
+    if "sha1" in content:
+        return content["sha1"]
+    if config.content_in_parent:
+        found = found.with_name(content["parents"][0]["file"])
+    with open(found, "rb") as archive:
+        return hashlib.file_digest(archive, "sha1").hexdigest()
 
 
 def evaluate(

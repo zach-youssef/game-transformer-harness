@@ -4,10 +4,12 @@ documented schema and its recordings replay; a run the env or the policy can't h
 refused before anything is written."""
 
 import dataclasses
+import hashlib
 import json
 import sys
 import time
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from gtharness.evaluate import (
     Recording,
     check_protocol,
     check_results,
+    content_sha1,
     evaluate,
 )
 from gtharness.protocol import loads
@@ -572,6 +575,56 @@ def test_a_missing_reset_state_is_refused(testcore_path: Path, testcore_data: Pa
             core_path=testcore_path,
             games_dir=games,
         )
+
+
+@pytest.mark.parametrize("in_parent", [False, True])
+def test_an_arcade_set_is_pinned_by_the_archive_found(
+    testcore_path: Path, testcore_data: Path, tmp_path: Path, in_parent: bool
+):
+    # An arcade set's [content] gives `members`, with no SHA-1 of its own (docs/games.md):
+    # run.json pins the archive that was found instead, and for a clone inside its parent's
+    # archive (in_parent), whose own path doesn't exist, that archive, as a recording does.
+    games = tmp_path / "games"
+    (games / "testcore").mkdir(parents=True)
+    toml = (GAMES_DIR / "testcore" / "game.toml").read_text()
+    before, rest = toml.split("[content]", 1)
+    member = (
+        '{ name = "testcore.gthc", size = 49, crc32 = "5ca42140",'
+        ' sha1 = "1a03ac5869e1d56cfd138db9790087dd926c18b3" }'
+    )
+    if in_parent:
+        content = (
+            '[content]\nfile = "gth_testcore_clone.zip"\nin_parent = true\n'
+            f"members = [\n  {member},\n]\n"
+            f'parents = [{{ file = "gth_testcore_set.zip", members = [{member}] }}]\n\n'
+        )
+    else:
+        content = f'[content]\nfile = "gth_testcore_set.zip"\nmembers = [\n  {member},\n]\n\n'
+    toml = before + content + "[[bios]]" + rest.split("[[bios]]", 1)[1]
+    (games / "testcore" / "game.toml").write_text(toml, encoding="utf-8")
+    roms = tmp_path / "roms"  # testcore_data's ROM directory (GTH_ROM_DIR)
+    archive = roms / "gth_testcore_set.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("testcore.gthc", (roms / "sub" / "renamed.gthc").read_bytes())
+    found = check_protocol(
+        protocol(), testcore_data, rom_dir=None, core_path=testcore_path, games_dir=games
+    )
+    sha1 = hashlib.sha1(archive.read_bytes()).hexdigest()
+    assert found == {"testcore": {"core": "gth_testcore", "content_sha1": sha1}}
+
+
+def test_an_in_parent_clone_is_pinned_by_its_parent_archive():
+    # On the user's ROMs (skips without them, docs/testing.md): Black Label is a clone inside
+    # the merged ddp3.zip, and the path find_content gives for it (beside ddp3.zip) need not
+    # exist, so the run pins ddp3.zip, as gth-record's content_identity does.
+    config = GameConfig.load(GAMES_DIR / "ddpdojblk" / "game.toml")
+    try:
+        found = find_content(config, "ddpdojblk", None)
+    except ConfigError as error:
+        pytest.skip(str(error))
+    assert config.content_in_parent
+    parent = found.with_name("ddp3.zip")
+    assert content_sha1(config, found) == hashlib.sha1(parent.read_bytes()).hexdigest()
 
 
 def test_the_games_own_crop_and_orientation_may_be_spelled_out(
