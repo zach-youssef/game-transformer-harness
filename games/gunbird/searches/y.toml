@@ -1,0 +1,61 @@
+# The ship's y: move it along y and across, with a settle step (no expectation, a new
+# snapshot) after each move, since the ship keeps moving for 2-3 frames after the d-pad is
+# released. From the reset, which ends where the ship first answers the d-pad. y grows upward
+# (unlike screen rows). The search keeps a few words per game: the ship object's (game.toml's
+# offset) and copies that lag it or are offset from it; the ship's word is the one that drops
+# to -16 when the ship is hit.
+# For evaluation readouts and upper-bound arms only: no policy or input-model observation
+# ever includes RAM (docs/games.md, "RAM variables").
+# gth ram-search gunbird data games/gunbird/searches/y.toml
+space = "system_ram"
+views = ["all"]
+
+[[step]]
+press = ["up"]
+frames = 24
+expect = "increased"
+
+[[step]]
+frames = 6
+
+[[step]]
+frames = 12
+expect = "equal"
+
+[[step]]
+press = ["left"]
+frames = 12
+expect = "equal"
+
+[[step]]
+press = ["down"]
+frames = 20
+expect = "decreased"
+
+[[step]]
+frames = 6
+
+[[step]]
+press = ["right"]
+frames = 12
+expect = "equal"
+
+[[step]]
+press = ["down"]
+frames = 8
+expect = "decreased"
+
+[[step]]
+frames = 6
+
+[[step]]
+press = ["up"]
+frames = 4
+expect = "increased"
+
+[[step]]
+frames = 6
+
+[[step]]
+frames = 30
+expect = "equal"

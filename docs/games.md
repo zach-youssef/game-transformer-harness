@@ -111,25 +111,34 @@ file's header comment what is still a stub.
 
 ### Example: Psikyo (FBNeo arcade)
 
-`games/gunbird` and `games/s1945` have their RAM variables before the rest of their config
-(the reset and episode end are stubs until G6), so they show a variable found while the reset
-still leaves the game in attract mode. Until G6 a policy can't start a game, so `[ram]` rewards
-stay 0 and `gth evaluate` scores nothing on them:
+`games/gunbird` and `games/s1945` run live episodes: the reset starts a one-player game and
+`lives == 0` ends it (each game's README, "Reset"). Their orientation is still a stub (the
+vertical screen comes unturned):
 
-- **Credit**: the scripts and tests coin (Select) and start (Start) themselves after the
-  attract screens accept a coin (about frame 600), and drive the core directly for it, as
-  `gtharness.capture` does, since coin and start are no action.
+- **Reset**: from power-on, 600 idle frames (a coin counts from about frame 100), Select (the
+  coin) for 8, Start for 8, then the shot for 8 to take the default character or plane on
+  the select screen, then idle until the ship first answers the d-pad. The last wait is
+  measured with a 1-frame press of right from a savestate at each candidate frame, read
+  through `x`: the frame where the press first moves the ship ends the script, and a test
+  checks that one frame earlier the press is lost. `gth-play --record-from-reset` runs the
+  same script (docs/human-play.md).
 - **Memory**: FBNeo's 68k work RAM comes as host-endian 16-bit words, so the score, a 68k
-  long, is `be` with `swap16`, and a 68k byte at X is at offset X^1.
-- **Boot**: the RAM variables hold garbage for the first 11 frames from power-on (a ~3e9 score that
-  `score_delta` would pay), so the stub reset runs 16 frames, and a test pins that attract mode
-  pays 0.
+  long, is `be` with `swap16`, a 68k word (the ship's `x` and `y`) is `le` or `sle` at its
+  even offset, and a 68k byte at X is at offset X^1.
+- **Boot**: the RAM variables hold garbage for the first 11 frames from power-on (a ~3e9
+  score that `score_delta` would pay); the reset ends long after.
 - **Shot**: held, it fires once, so a scoring session taps it (one step on, one off at
   frameskip 3), which a search script can't do in a few steps: the score's search runs from
   Python in `tests/test_psikyo.py` (`_native.RamSearch.filter` after the steps it pins).
 - **Lives** counts the ship in play (3 at the start, 0 with GAME OVER) but is 0 in attract
-  mode too (s1945's demo sets it while it plays), so `lives == 0` can end an episode only
-  once the reset starts a game.
+  mode too (s1945's demo sets it while it plays), which is why the reset must start a game
+  before `lives == 0` can end an episode. It stays up through a stage clear (a test plays
+  through one with the lives byte topped up through a savestate).
+- **Position** (`x`, `y`, for evaluation readouts and upper-bound arms only, "RAM
+  variables"): found by correlating every RAM word with the d-pad frame by frame, then by
+  `searches/x.toml` and `y.toml` ("Scripts", the tips). The searches keep a few words, the
+  ship object's and copies of it; the object's is the one that drops to -16 when the ship is
+  hit, before `lives` falls.
 - **Stage** counts stages cleared; to reach a boss without playing well, the dumps rewrote
   the lives byte through a savestate (find the work RAM's bytes in `core.serialize()`,
   patch, `unserialize`), so there is no committed stage script.
@@ -366,7 +375,10 @@ encoding = "le"
 
 RAM variables are for rewards, episode ends and logging, never for the policy: game RAM is
 never part of an observation (architecture.md, "Observations and RAM"). `RetroEnv` passes
-them, by name, to its reward function and in `info["ram"]`.
+them, by name, to its reward function and in `info["ram"]`. A player's position (`x`, `y`,
+as the Psikyo games have) is for evaluation readouts and upper-bound arms of experiments
+only: no policy or input-model observation may ever include it, or any other RAM. Say so in
+the config's comment beside such a variable.
 
 When `RetroEnv` is made, it checks every variable against the core's memory: the memory
 exists, the bytes are inside it, an address lies in one memory map region. A config that
@@ -481,6 +493,14 @@ What narrows a search fastest (from the Gunhed, Psikyo and Zanac searches):
   search that needs a state play can't reach.
 - Only one core can be loaded per process (docs/architecture.md): close an environment
   before making another, and run parallel ones in separate processes.
+- A position (the player's `x` and `y`) answers the d-pad a few frames late and keeps
+  moving 2-3 frames after release: put a settle step (no `expect`, so it rebases) after
+  each move before an `equal` step, move along one axis and then across, and keep the
+  moves short enough that the ship never stops at a screen edge (Psikyo's
+  `searches/x.toml`). Start from a reset that ends
+  where the ship first answers the d-pad, or the first moves are lost. Several words
+  follow a ship (its object, sprite copies, lagging copies): keep the one that follows it
+  through a death.
 - Look for the bomb stock and the boss-present flag with the score and lives; they are
   the usual extra `[ram]` variables a shooter config needs.
 

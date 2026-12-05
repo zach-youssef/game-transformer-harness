@@ -198,8 +198,8 @@ a capture that fails or is interrupted leaves its recording incomplete.
 
 | Script | Inputs |
 |---|---|
-| `attract` | Nothing held, ever: boot, then the game's attract mode and its demo play. Takes no seed. |
-| `random-play` | A credit cycle every 480 frames from the first step (coin, that is RetroPad select, for 8 frames, 16 frames of nothing, start for 8, 16 of nothing), which starts a game from attract mode and continues one at game over; between them, random actions from the game's action space (docs/actions.md), each held 8 to 48 frames: a uniform direction, the shot slot with probability 0.8 and the bomb slot with 0.05 (when the game maps one). Needs `--seed` (numpy's `default_rng`) and a game that maps `shot`. |
+| `attract` | Nothing held, ever, from the reset: the game's attract mode and its demo play, or, where the reset starts a game (Gunbird, Strikers 1945), that game played with no input until GAME OVER and the attract mode after it. Takes no seed. |
+| `random-play` | A credit cycle every 480 frames from the first step (coin, that is RetroPad select, for 8 frames, 16 frames of nothing, start for 8, 16 of nothing), which starts a game from attract mode (where the reset hasn't started one) and continues one at game over; between them, random actions from the game's action space (docs/actions.md), each held 8 to 48 frames: a uniform direction, the shot slot with probability 0.8 and the bomb slot with 0.05 (when the game maps one). Needs `--seed` (numpy's `default_rng`) and a game that maps `shot`. |
 
 Lengths round up to whole steps. Coin and start map to no slot, so the samples they follow
 are unlabelled and a shard drops them (16 frames in 480, a thirtieth of `random-play`'s, at

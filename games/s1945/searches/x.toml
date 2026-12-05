@@ -1,0 +1,60 @@
+# The ship's x: move it along x and across, with a settle step (no expectation, a new
+# snapshot) after each move, since the ship keeps moving for 2-3 frames after the d-pad is
+# released. From the reset, which ends where the ship first answers the d-pad. x grows to the
+# right. The search keeps a few words per game: the ship object's (game.toml's offset) and
+# copies that lag it or are offset from it.
+# For evaluation readouts and upper-bound arms only: no policy or input-model observation
+# ever includes RAM (docs/games.md, "RAM variables").
+# gth ram-search s1945 data games/s1945/searches/x.toml
+space = "system_ram"
+views = ["all"]
+
+[[step]]
+press = ["right"]
+frames = 12
+expect = "increased"
+
+[[step]]
+frames = 6
+
+[[step]]
+frames = 12
+expect = "equal"
+
+[[step]]
+press = ["up"]
+frames = 12
+expect = "equal"
+
+[[step]]
+press = ["left"]
+frames = 20
+expect = "decreased"
+
+[[step]]
+frames = 6
+
+[[step]]
+press = ["down"]
+frames = 12
+expect = "equal"
+
+[[step]]
+press = ["left"]
+frames = 8
+expect = "decreased"
+
+[[step]]
+frames = 6
+
+[[step]]
+press = ["right"]
+frames = 4
+expect = "increased"
+
+[[step]]
+frames = 6
+
+[[step]]
+frames = 30
+expect = "equal"

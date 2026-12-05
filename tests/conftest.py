@@ -99,13 +99,14 @@ def core() -> Callable[..., Path]:
     return find
 
 
-# The replay and cold-load check's run: attract mode with random shots, a savestate at
+# The replay and cold-load check's run: random shots from the reset (attract mode, or play
+# where the reset starts a game, as Gunbird's and Strikers 1945's do), a savestate at
 # STATE_STEP, then no button held for a while.
 FRAMESKIP = 4
 SHOT = 1  # flat action: no direction, the shot slot (game.toml: a, or b on gunbird and s1945)
 UP_SHOT = 1 * 16 + SHOT  # flat action: up and shot (docs/actions.md)
-# Steps of boot and attract mode (the PGM BIOS boot first); every game tested animates sprites
-# throughout it.
+# Steps from the reset (the PGM BIOS boot first); every game tested animates sprites throughout
+# them.
 STEPS = 1000
 STATE_STEP = 750
 FRESH_LOAD = Path(__file__).resolve().parent / "fresh_load.py"

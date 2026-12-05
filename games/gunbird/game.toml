@@ -3,12 +3,12 @@
 # a836e52 (src/burn/drv/psikyo/d_psikyo.cpp, gunbirdRomDesc), SHA-1s from MAME 0.289
 # (src/mame/psikyo/psikyo.cpp), whose CRC-32 matches for every member (docs/roms.md, "Content
 # tables"). Not listed: 3020.u19, 3021.u69, never dumped (NODUMP in both drivers, so no set
-# holds them). The rest is a stub, so the config parses and the ROM audit can check the
-# content, until G6 sets the orientation, reset and episode end.
+# holds them). [reset] and [episode] are final (games/gunbird/README.md, "Reset"); the
+# orientation is still a stub (the game is vertical, the frame isn't turned yet).
 
 core = "fbneo"
 settle_frames = 1         # FBNeo dupes a fresh process's first frame: verified (docs/games.md)
-orientation = 0           # stub until G6
+orientation = 0           # stub: the frame comes unturned (320x224, the screen's left at the top)
 sprite_hw = "psikyo"      # sprite-list labels (docs/recording-format.md, "Sprite labels")
 
 [content]
@@ -32,7 +32,8 @@ b = "shot"                # FBNeo's button 1: fires
 a = "bomb"                # FBNeo's button 2: bombs (each held from one state in play;
                           # Y and X do nothing)
 
-# RAM variables (games/gunbird/README.md): for rewards and scoring, never a policy's input.
+# RAM variables (games/gunbird/README.md): for rewards, scoring and evaluation readouts, never a
+# policy's input: no policy or input-model observation ever includes RAM (docs/games.md).
 # The 68k work RAM is stored as host-endian 16-bit words, so a 68k long is "be" with swap16
 # and a 68k byte at address X is at offset X^1.
 [ram.score]
@@ -55,13 +56,38 @@ size = 1                  # stages cleared, 0 in the first; +1 at each boss kill
 encoding = "le"           # stage order is random, so this is a count, not which stage;
                           # a new game after GAME OVER keeps it (only a power-on clears it)
 
+# The ship's position, in pixels of the upright (turned) screen, 224 wide and 320 tall: x from
+# the left (10 to 213 under the d-pad), y from the BOTTOM (32 to 272), 64 and 64 at the
+# reset's end; y drops to -16 when the ship is hit and stays negative until the next ship flies
+# in from below, and passes 272 (up to 448) as the ship flies off the top at a stage clear.
+# For evaluation readouts and upper-bound arms ONLY: no policy or input-model observation may
+# ever include it, or any RAM (docs/games.md, "RAM variables"). Found by searches/x.toml and
+# searches/y.toml.
+[ram.x]
+memory = "system_ram"
+offset = 0x2d8
+size = 2                  # a 68k word, signed
+encoding = "sle"
+
+[ram.y]
+memory = "system_ram"
+offset = 0x2dc
+size = 2
+encoding = "sle"
+
 [reset]
-# Stub until G6: attract mode, past the boot frames. For the first 11 frames the [ram] bytes
-# hold power-on garbage (a ~3e9 score), which score_delta would pay as a reward; from the 12th
-# they are 0. A policy can't coin or start, so rewards stay 0 and `gth evaluate` scores nothing
-# until G6's reset starts a game.
-script = [{ press = [], frames = 16 }]
+# Coin and start a one-player game, take the default character on the select screen, and stop
+# where the ship first answers the d-pad (games/gunbird/README.md, "Reset"). Coin and start are
+# pressed only here, never by a policy (docs/games.md, "Buttons").
+script = [
+  { press = [], frames = 600 },          # boot and attract mode (a coin counts from ~100)
+  { press = ["select"], frames = 8 },    # coin
+  { press = [], frames = 30 },
+  { press = ["start"], frames = 8 },     # one player
+  { press = [], frames = 60 },           # the select screen
+  { press = ["b"], frames = 8 },         # shot: take the character under the cursor
+  { press = [], frames = 175 },          # until the ship first answers the d-pad
+]
 
 [episode]
-terminate = "0"           # stub until G6: never ends (lives is 0 in attract, where the
-                          # stub reset leaves the game; "lives == 0" once G6 starts a game)
+terminate = "lives == 0"   # GAME OVER: the last ship lost (lives counts the one in play)
