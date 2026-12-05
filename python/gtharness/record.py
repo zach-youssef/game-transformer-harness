@@ -1,5 +1,6 @@
 """Recordings (docs/recording-format.md): what `RetroEnv` writes with ``record=Record(...)``,
-and `Replayer`, which re-renders a recording's frames at any observation size."""
+`Replayer`, which re-renders a recording's frames at any observation size, and
+`check_recording`, which opens one without a core to check it."""
 
 from __future__ import annotations
 
@@ -7,9 +8,9 @@ import os
 from dataclasses import dataclass
 from typing import Literal
 
-from gtharness._native import Replayer
+from gtharness._native import Replayer, check_recording
 
-__all__ = ["Record", "RecorderKind", "Replayer"]
+__all__ = ["Record", "RecorderKind", "Replayer", "check_recording"]
 
 RecorderKind = Literal["human", "policy", "scripted", "converted"]
 

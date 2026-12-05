@@ -10,13 +10,12 @@ Read this before adding or changing anything it exports.
   anything beyond that belongs in a crate, where Rust tests cover it.
 - Every export is in `python/gtharness/_native.pyi`. `tests/test_native_stubs.py` fails when a
   name or a function's parameter names differ between the stub and the module.
-- Python code imports the exceptions from `gtharness.errors` and `Replayer` from
-  `gtharness.record`, the modules that re-export them, never from `_native`. Classes and
-  functions with no re-export (`Core`, `GameConfig`, `RamSearch`, `rom_dir`,
-  `user_config_path`, `export_shard`, `write_dataset_shard`, `decode_frames`, `decode_sprites`,
-  `decode_sprite_masks`, `read_rlu_slice`)
-  are used from `_native` directly, by the package's own modules (`env.py`, `cli.py`,
-  `ramsearch.py`, `shards.py`) and tests.
+- Python code imports the exceptions from `gtharness.errors` and `Replayer` and
+  `check_recording` from `gtharness.record`, the modules that re-export them, never from
+  `_native`. Classes and functions with no re-export (`Core`, `GameConfig`, `RamSearch`,
+  `rom_dir`, `user_config_path`, `export_shard`, `write_dataset_shard`, `decode_frames`,
+  `decode_sprites`, `decode_sprite_masks`, `read_rlu_slice`) are used from `_native` directly,
+  by the package's own modules (`env.py`, `cli.py`, `ramsearch.py`, `shards.py`) and tests.
 - Test hooks, which let pytest drive a convention before a real binding uses it, have
   underscore names and live in `gth-py/src/testing.rs`. Only `tests/` calls them.
 - PyO3 converts a returned `Vec<u8>` to `bytes`, not a list: a getter returning a list of small
@@ -152,6 +151,11 @@ recording's: if one differs from it, checks compare the RAM but not frame hashes
 (`compares_frames`), for options that change only the output, such as `gth dump`'s PCE
 framing. A desync raises `DesyncError`. Like
 `Core`, it holds the process's one core slot until `close()`.
+
+`_native.check_recording(recording_dir)` (same file, re-exported from `gtharness.record`)
+opens a recording with every check of `gth_record::Recording::open` and its decompression
+caps, GIL released, and loads no core, so it doesn't take the core slot. `gth receive` checks
+an upload with it before accepting it (docs/upload.md).
 
 ## Shards
 

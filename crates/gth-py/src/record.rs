@@ -209,7 +209,19 @@ impl Replayer {
     }
 }
 
+/// Opens the recording in `recording_dir` and drops it, loading no core: every check of
+/// `Recording::open` (format version, file hashes and sizes, inputs and checks against
+/// `meta.toml`, the decompression caps). Raises `HarnessError` if it is incomplete,
+/// inconsistent or expands past a cap, `ConfigError` if its `game.toml` doesn't parse.
+/// `gth receive` checks an upload with it before accepting it.
+#[pyfunction]
+fn check_recording(py: Python<'_>, recording_dir: PathBuf) -> errors::Result<()> {
+    py.detach(|| gth_record::Recording::open(&recording_dir))?;
+    Ok(())
+}
+
 pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Replayer>()?;
+    module.add_function(wrap_pyfunction!(check_recording, module)?)?;
     Ok(())
 }

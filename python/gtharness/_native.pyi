@@ -120,6 +120,8 @@ class Core:
     @property
     def closed(self) -> bool: ...
 
+def check_recording(recording_dir: str | os.PathLike[str]) -> None: ...
+
 class Replayer:
     def __new__(
         cls,
