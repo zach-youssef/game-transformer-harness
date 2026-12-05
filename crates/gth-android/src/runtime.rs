@@ -403,13 +403,6 @@ impl Game {
 
     /// Starts play: from [`State::Paused`] a new recording starts at the current state;
     /// from [`State::Held`] the open recording goes on.
-    // TODO(B2b): a recording's name is `<game>-<UTC second>-<pid>-<n>` and `n` restarts at
-    // 0 with each `Session`, so closing a game and opening it again within one second (the
-    // same process) makes the first recording's name clash: it isn't started, a warning is
-    // shown and play stays paused until `resume` is called again. Rare by hand, but make it
-    // impossible: e.g. keep the count of recordings started in this process in a static
-    // and pass it on (needs a `Session` constructor argument in gth-play; ask the
-    // supervisor, gth-play isn't B2b's), and drop the sleep in `tests/testcore.rs`.
     fn resume(&mut self) {
         match self.state {
             State::Running => return,

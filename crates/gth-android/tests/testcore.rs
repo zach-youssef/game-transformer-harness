@@ -310,10 +310,8 @@ fn the_resume_state_carries_play_across_opens_and_is_refused_when_stale() {
     runtime.close();
     drop(runtime);
 
-    // So is a state file cut short (its hash no longer matches). Recording names hold the
-    // second and restart their counter with each open, so a second recording in this
-    // process waits for the next second (`Game::resume`'s TODO).
-    std::thread::sleep(Duration::from_millis(1100));
+    // So is a state file cut short (its hash no longer matches). Reopening at once is
+    // fine: recording numbers count the process's recordings, so names never clash.
     let mut runtime = start(&dir.0, 100_000);
     runtime.resume();
     runtime.pause();

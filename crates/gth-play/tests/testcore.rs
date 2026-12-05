@@ -91,10 +91,8 @@ fn headless_smoke_replays_without_desync() {
     let dir = smoke::run(gth_test_support::testcore_path(), &games_dir(), &out.0).unwrap();
     assert!(dir.starts_with(&out.0));
     let name = dir.file_name().unwrap().to_str().unwrap();
-    assert!(
-        name.starts_with("testcore-") && name.ends_with("-0000.gthrec"),
-        "{name}"
-    );
+    assert!(name.starts_with("testcore-"), "{name}");
+    number(&dir); // asserts the name ends in a 4-digit number
 
     let recording = Recording::open(&dir).unwrap();
     assert_eq!(recording.meta.frames, u64::from(smoke::FRAMES));
@@ -268,6 +266,20 @@ fn gth_verify_rerecords_the_smoke_with_the_same_inputs() {
     assert_eq!(code, Some(2), "{stderr}");
 }
 
+/// A recording's number, `<n>` in `<game>-<time>-<pid>-<nnnn>.gthrec`. Numbers count the
+/// process's recordings, so they depend on which tests ran before.
+fn number(dir: &Path) -> u32 {
+    let name = dir.file_name().unwrap().to_str().unwrap();
+    let digits = name
+        .strip_suffix(".gthrec")
+        .unwrap()
+        .rsplit('-')
+        .next()
+        .unwrap();
+    assert_eq!(digits.len(), 4, "{name}");
+    digits.parse().unwrap()
+}
+
 fn session(out: &Path, core_lock: Option<CoreLock>) -> Session {
     let settings = RecordSettings {
         dir: out.to_owned(),
@@ -279,6 +291,27 @@ fn session(out: &Path, core_lock: Option<CoreLock>) -> Session {
         rewind_frames: 0,
     };
     Session::new(load(), game(), "testcore", None, settings)
+}
+
+#[test]
+fn sessions_in_one_process_never_reuse_a_recording_name() {
+    let _serial = serial();
+    let out = TempDir::new();
+    // Two sessions one after the other, as the Android app closes a game and opens it
+    // again: their first recordings start well within one second, so only the number
+    // tells them apart.
+    let mut dirs = Vec::new();
+    for _ in 0..2 {
+        let mut session = session(&out.0, None);
+        let Event::RecordingStarted(dir) = session.toggle_recording().unwrap() else {
+            panic!("started");
+        };
+        session.run_frame(0).unwrap();
+        assert_eq!(session.close().unwrap(), Some(dir.clone()));
+        dirs.push(dir);
+    }
+    assert_ne!(dirs[0], dirs[1]);
+    assert_eq!(number(&dirs[1]), number(&dirs[0]) + 1);
 }
 
 #[test]
@@ -330,7 +363,7 @@ fn session_hotkeys_keep_recordings_whole() {
     let Event::RecordingStarted(second) = session.toggle_recording().unwrap() else {
         panic!("started");
     };
-    assert!(second.to_str().unwrap().ends_with("-0001.gthrec"));
+    assert_eq!(number(&second), number(&first) + 1);
     session.run_frame(a).unwrap();
     assert_eq!(session.close().unwrap(), Some(second.clone()));
     assert_eq!(session.close().unwrap(), None);

@@ -193,8 +193,8 @@ rather than running frames in a burst. No frame is dropped or doubled for the di
 for audio. Open (`TODO(B2b)` at `Game::pace`): whether `sleep`'s jitter is visible on the
 phone.
 
-**Recording names** restart their counter with each open (`TODO(B2b)` at `Game::resume`):
-reopening a game within one second in the same process makes the first name clash.
+**Recording names** (`<game>-<UTC second>-<pid>-<n>`) number the process's recordings,
+not the session's, so a game closed and opened again within a second never reuses a name.
 
 **What B2b does on the phone** (each with the user present, results into this section):
 the window target shows the right colours with no skew or tearing; sound plays and its

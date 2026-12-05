@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gth_config::{CoreLock, GameConfig, RamVar};
@@ -81,8 +82,6 @@ pub struct Session {
     /// The practice slot, also kept in `<dir>/<game_id>.state`.
     slot: Option<Vec<u8>>,
     paused: bool,
-    /// Recordings started by this session, to number their names.
-    started: u32,
     /// The game's `lives` variable, when the core's memory holds it.
     lives: Option<RamVar>,
     /// Why there is no `lives` to watch, when there isn't.
@@ -140,7 +139,6 @@ impl Session {
             recorder: None,
             slot: None,
             paused: false,
-            started: 0,
             lives,
             no_lives,
             rewind: None,
@@ -534,7 +532,7 @@ impl Session {
                 .map_err(|error| format!("cannot finish the recording: {error}"))?;
             return Ok(Event::RecordingFinished(dir));
         }
-        let name = recording_name(&self.game_id, unix_now(), self.started);
+        let name = recording_name(&self.game_id, unix_now(), next_number());
         let dir = self.settings.dir.join(name);
         let info = self.recording_info();
         let recorder = Recorder::create(
@@ -545,7 +543,6 @@ impl Session {
             info,
         )
         .map_err(|error| format!("cannot start a recording: {error}"))?;
-        self.started += 1;
         if self.settings.rewind_frames > 0 {
             // `create` reloaded the state it wrote, so this is the recording's start state.
             let state = self
@@ -579,6 +576,17 @@ impl Session {
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+}
+
+/// Recordings numbered in this process. Process-wide, not per [`Session`]: the Android app
+/// closes a game and opens it again in the same process, and a new session counting from 0
+/// in the same second would name its first recording as the last session did.
+static STARTED: AtomicU32 = AtomicU32::new(0);
+
+/// The number of the next recording this process names (a name taken by a failed start is
+/// skipped, never reused).
+fn next_number() -> u32 {
+    STARTED.fetch_add(1, Ordering::Relaxed)
 }
 
 fn unix_now() -> u64 {
