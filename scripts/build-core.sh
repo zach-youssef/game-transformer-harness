@@ -139,7 +139,10 @@ if [ "$name" = ale ]; then
   if [ "$platform" = android ]; then
     # How the emulator compiles, for the log (docs/cores.md, "Android builds"): the toolchain
     # file's flags aren't in CMakeCache.txt. It must have -fsigned-char.
-    command=$(grep -m1 '"command": .*/src/ale/emucore/' "$src/build/compile_commands.json")
+    command=$(grep -m1 '"command": .*/src/ale/emucore/' "$src/build/compile_commands.json") || {
+      echo "no src/ale/emucore entry in $src/build/compile_commands.json" >&2
+      exit 1
+    }
     echo "$command"
     if ! grep -q -- ' -fsigned-char ' <<<"$command"; then
       echo "ALE's emulator compiles without -fsigned-char" >&2

@@ -20,10 +20,15 @@ runs:
         ndk="$sdk/ndk/$NDK_VERSION"
         if ! grep -Eq "^Pkg\.Revision *= *$NDK_VERSION\b" "$ndk/source.properties" 2>/dev/null; then
           # `shell: bash` runs with pipefail, and `yes` dies of SIGPIPE when sdkmanager exits.
-          { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" >/dev/null
+          # Its progress output is long, so it goes to a log printed only if the install fails.
+          { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" \
+            >"$RUNNER_TEMP/sdkmanager.log" 2>&1 || true
         fi
-        grep -Eq "^Pkg\.Revision *= *$NDK_VERSION\b" "$ndk/source.properties" \
-          || { echo "NDK $NDK_VERSION didn't install in $ndk" >&2; exit 1; }
+        grep -Eq "^Pkg\.Revision *= *$NDK_VERSION\b" "$ndk/source.properties" || {
+          echo "NDK $NDK_VERSION didn't install in $ndk" >&2
+          if [ -f "$RUNNER_TEMP/sdkmanager.log" ]; then tail -n 50 "$RUNNER_TEMP/sdkmanager.log" >&2; fi
+          exit 1
+        }
         {
           echo "ANDROID_NDK_HOME=$ndk"
           echo "ANDROID_API_LEVEL=$API_LEVEL"

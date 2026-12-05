@@ -356,6 +356,10 @@ built, like a toolchain change on the other platforms.
   them as `CMAKE_C_FLAGS` and `CMAKE_CXX_FLAGS`. It
   prints the emulator's compile command (`compile_commands.json`; the toolchain file's flags
   aren't in `CMakeCache.txt`) into the build log and fails if it lacks `-fsigned-char`.
+  The toolchain file also adds `-g`, `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`,
+  `-ffunction-sections`, `-fdata-sections` and `-funwind-tables`; none changes floating-point
+  semantics. Because of `-g` the library carries debug info and the runner's build paths, so
+  its hash depends on the checkout path as well as the source.
 
 No runner can load an aarch64 Android library, so `gth cores check` skips these builds, and
 the script checks each one itself after the build: it must be an AArch64 ELF whose `NEEDED`
