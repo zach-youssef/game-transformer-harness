@@ -56,6 +56,23 @@ class Storage(private val context: Context) {
         link(File(dataDir, "system"), systemDir)
     }
 
+    /** The games with a resume state, by id: what "start over" can delete. */
+    fun gamesWithResume(): List<String> =
+        statesDir.listFiles().orEmpty().map { it.name }
+            .filter { it.endsWith(".resume") }
+            .map { it.removeSuffix(".resume") }
+            .sorted()
+
+    /**
+     * "Start over": deletes [gameId]'s resume state, so its next open starts from the
+     * beginning. Only on [GthApp.gameWorker], which also runs every open and close, so the
+     * game is never open while its files go.
+     */
+    fun deleteResume(gameId: String) {
+        File(statesDir, "$gameId.resume").delete()
+        File(statesDir, "$gameId.resume.toml").delete()
+    }
+
     /** [Native.open]'s argument for [gameId]. [rewindSeconds] is the player's choice for it. */
     fun openConfigJson(gameId: String, settings: Settings, rewindSeconds: Float): String =
         JSONObject()

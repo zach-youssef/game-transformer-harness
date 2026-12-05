@@ -1,6 +1,7 @@
 package io.github.zoeyyoussef.gth.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.os.Bundle
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -10,20 +11,30 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import io.github.zoeyyoussef.gth.GthApp
 import io.github.zoeyyoussef.gth.Native
+import io.github.zoeyyoussef.gth.RewindLength
 import io.github.zoeyyoussef.gth.Settings
 import io.github.zoeyyoussef.gth.Storage
 import io.github.zoeyyoussef.gth.upload.Pairing
 
 /**
  * Settings (docs/android.md, "Settings"): who records and under which license (both
- * required before the first game), how the picture is scaled, and, read-only, the fixed
- * recording constants and whether the phone is paired with the Mac.
+ * required before the first game), how the picture is scaled, each game's rewind length and
+ * "start over", and, read-only, the fixed recording constants and whether the phone is
+ * paired with the Mac.
  */
 class SettingsActivity : Activity() {
+    private lateinit var settings: Settings
+    private lateinit var storage: Storage
+    private lateinit var perGame: LinearLayout
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val settings = Settings(this)
+        settings = Settings(this)
+        storage = Storage(this)
+        perGame = LinearLayout(this)
+        perGame.orientation = LinearLayout.VERTICAL
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
         column.setPadding(32, 96, 32, 32)
@@ -45,7 +56,7 @@ class SettingsActivity : Activity() {
                     "every ${Native.splitSeconds() / 60} minutes. Both are fixed.",
             ),
         )
-        val pairing = Pairing.load(Storage(this).pairingFile)
+        val pairing = Pairing.load(storage.pairingFile)
         column.addView(
             label(
                 if (pairing == null) {
@@ -56,9 +67,9 @@ class SettingsActivity : Activity() {
                 },
             ),
         )
-        // TODO(B3): per-game rewind lengths (list and edit; today each is asked once, on
-        // the game's first play, by HomeActivity) and "start over" (delete a game's
-        // resume state).
+        column.addView(label("Per game (changes here are kept at once)"))
+        column.addView(perGame, MATCH_PARENT, WRAP_CONTENT)
+        showPerGame()
         // TODO(B5): the upload queue's details: clear desynced and unverifiable recordings
         // (the only way they leave the phone), retry now, last contact with the Mac.
 
@@ -76,6 +87,61 @@ class SettingsActivity : Activity() {
         val scroll = ScrollView(this)
         scroll.addView(column, MATCH_PARENT, WRAP_CONTENT)
         setContentView(scroll)
+    }
+
+    /**
+     * Each played game's rewind length, to change, and each game with a resume state, to
+     * start over. Rebuilt after every change.
+     */
+    private fun showPerGame() {
+        perGame.removeAllViews()
+        val rewinds = settings.rewindChoices()
+        val resumable = storage.gamesWithResume()
+        if (rewinds.isEmpty() && resumable.isEmpty()) {
+            perGame.addView(
+                label("Nothing yet: a game's rewind length is asked on its first play."),
+            )
+        }
+        for ((gameId, seconds) in rewinds) {
+            perGame.addView(
+                button("$gameId: rewind ${RewindLength.describe(seconds)}") {
+                    askRewindSeconds(gameId, seconds, confirm = "Save") { chosen ->
+                        settings.setRewindSeconds(gameId, chosen)
+                        showPerGame()
+                    }
+                },
+            )
+        }
+        for (gameId in resumable) {
+            perGame.addView(button("Start $gameId over") { confirmStartOver(gameId) })
+        }
+    }
+
+    /** Deletes [gameId]'s resume state, after asking: the player's place is lost. */
+    private fun confirmStartOver(gameId: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Start $gameId over?")
+            .setMessage(
+                "Its next game starts from the beginning instead of where you stopped. " +
+                    "Recordings are kept.",
+            )
+            .setPositiveButton("Start over") { _, _ ->
+                // On the worker every open and close runs on, so the game isn't open.
+                GthApp.gameWorker.execute {
+                    storage.deleteResume(gameId)
+                    runOnUiThread { if (!isDestroyed) showPerGame() }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun button(text: String, action: () -> Unit): Button {
+        val view = Button(this)
+        view.text = text
+        view.setAllCaps(false)
+        view.setOnClickListener { action() }
+        return view
     }
 
     private fun field(hint: String, value: String): EditText {

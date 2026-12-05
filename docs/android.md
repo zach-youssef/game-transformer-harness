@@ -277,7 +277,7 @@ the device behaviour and the items marked `TODO(B3)` are B3's.*
 |---|---|---|
 | Home (`HomeActivity`) | "Continue <last game>", the upload count, every game with what it lacks (ready games first, each group by id), and one selectable `adb push` line per missing ROM, parent set or BIOS file, with the phone's real paths (`Library`). The test core's game shows only in a debuggable build that bundles it | Starts a game; first sends the player to Settings if player or license is empty, and asks the game's rewind length if it was never chosen |
 | Play (`PlayActivity`) | The game at the top; the pause menu (Resume, Rewind, Quit) at the bottom | Passes the surface, keys, axes and lifecycle to `Native`; reacts to events |
-| Settings (`SettingsActivity`) | Player, license, scaling, the fixed recording constants, the pairing | Saves them |
+| Settings (`SettingsActivity`) | Player, license, scaling, each played game's rewind length, "Start <game> over" for each game with a resume state, the fixed recording constants, the pairing | Saves them; a rewind length change is kept at once and applies from the game's next open; starting over (after a confirmation) deletes `states/<id>.resume` and its `.resume.toml` on `GthApp.gameWorker`, so never while the game is open |
 | About (`AboutActivity`) | The build, the cores in it, each pinned core's licence and source link (cores.lock's repo at its commit), and the notices: the harness's MIT `LICENSE` and the cores' files in `assets/licences/` | |
 
 **Lifecycle.** `onPause` calls `Native.pause` first, which returns only when the recording

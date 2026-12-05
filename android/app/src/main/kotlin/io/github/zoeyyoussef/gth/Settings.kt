@@ -49,11 +49,16 @@ class Settings(context: Context) {
         prefs.edit().putFloat("rewind_seconds.$gameId", seconds).apply()
     }
 
+    /** Every game's chosen rewind length, by game id. */
+    fun rewindChoices(): Map<String, Float> = prefs.all
+        .filterKeys { it.startsWith("rewind_seconds.") }
+        .mapNotNull { (key, value) ->
+            (value as? Float)?.let { key.removePrefix("rewind_seconds.") to it }
+        }
+        .toMap(sortedMapOf())
+
     companion object {
         const val SCALE_FULL_WIDTH = "full_width"
         const val SCALE_INTEGER = "integer"
-
-        /** The longest rewind, `MAX_REWIND_SECONDS` in config.rs. */
-        const val MAX_REWIND_SECONDS = 600f
     }
 }

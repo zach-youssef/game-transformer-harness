@@ -1,15 +1,12 @@
 package io.github.zoeyyoussef.gth.ui
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
-import android.text.InputType
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -114,35 +111,15 @@ class HomeActivity : Activity() {
         }
         val rewind = settings.rewindSeconds(game.id)
         if (rewind == null) {
-            askRewindSeconds(game)
+            // Asked once per game: how far a rewind goes decides which frames a recording
+            // keeps.
+            askRewindSeconds(game.id, current = null, confirm = "Play") { seconds ->
+                settings.setRewindSeconds(game.id, seconds)
+                play(game)
+            }
             return
         }
         startActivity(PlayActivity.newIntent(this, game.id, rewind))
-    }
-
-    /** Asked once per game: how far a rewind goes decides which frames a recording keeps. */
-    private fun askRewindSeconds(game: GameStatus) {
-        val input = EditText(this)
-        input.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        input.hint = "seconds, 0 for no rewinds"
-        AlertDialog.Builder(this)
-            .setTitle("Rewind length for ${game.id}")
-            .setMessage(
-                "After losing a life, play goes back this many seconds and pauses. " +
-                    "0 turns rewinds off. Up to ${Settings.MAX_REWIND_SECONDS.toInt()}.",
-            )
-            .setView(input)
-            .setPositiveButton("Play") { _, _ ->
-                val seconds = input.text.toString().toFloatOrNull()
-                if (seconds != null && seconds in 0f..Settings.MAX_REWIND_SECONDS) {
-                    settings.setRewindSeconds(game.id, seconds)
-                    play(game)
-                } else {
-                    askRewindSeconds(game)
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun show(views: List<android.view.View>) {
