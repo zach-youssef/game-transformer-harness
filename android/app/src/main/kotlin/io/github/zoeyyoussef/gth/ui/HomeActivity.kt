@@ -1,6 +1,7 @@
 package io.github.zoeyyoussef.gth.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
@@ -17,6 +18,8 @@ import io.github.zoeyyoussef.gth.NativeException
 import io.github.zoeyyoussef.gth.Settings
 import io.github.zoeyyoussef.gth.Storage
 import io.github.zoeyyoussef.gth.upload.UploadQueue
+import io.github.zoeyyoussef.gth.upload.UploadState
+import io.github.zoeyyoussef.gth.upload.UploadText
 import java.util.concurrent.Executors
 
 /**
@@ -43,12 +46,16 @@ class HomeActivity : Activity() {
         val scroll = ScrollView(this)
         scroll.addView(list, MATCH_PARENT, WRAP_CONTENT)
         setContentView(scroll)
+        // Recordings a killed process never queued, and unverifiable ones to ask about again.
+        val recordings = storage.recordingsDir
+        worker.execute { UploadQueue(applicationContext).resumeAll(recordings) }
     }
 
     override fun onResume() {
         super.onResume()
         show(listOf(text("Looking for games…")))
         val query = storage.libraryQueryJson()
+        val recordings = storage.recordingsDir
         worker.execute {
             // Hashes the ROM directory and the cores: seconds, so never on the UI thread.
             val result = try {
@@ -56,11 +63,14 @@ class HomeActivity : Activity() {
             } catch (error: NativeException) {
                 Result.failure(error)
             }
-            runOnUiThread { if (!isDestroyed) showLibrary(result) }
+            val queue = UploadQueue(applicationContext)
+            queue.resumeIfRepaired(recordings) // back from `gth receive pair --adb`, say
+            val uploads = queue.summary(recordings)
+            runOnUiThread { if (!isDestroyed) showLibrary(result, uploads) }
         }
     }
 
-    private fun showLibrary(result: Result<List<GameStatus>>) {
+    private fun showLibrary(result: Result<List<GameStatus>>, uploads: UploadState.Summary) {
         val games = result.getOrElse { error ->
             return show(listOf(text(error.message ?: "the game list didn't load")))
         }
@@ -71,10 +81,11 @@ class HomeActivity : Activity() {
             continueButton.minHeight = 240
             views += continueButton
         }
-        val counts = UploadQueue(this).counts(storage.recordingsDir)
-        // TODO(B5): the full counts (queued, uploaded, verified, desynced) and a tap
-        // through to each desync's detail.
-        views += text("${counts.queued} recordings waiting for the Mac")
+        views += text(UploadText.counts(uploads))
+        UploadText.blocked(uploads)?.let { views += text(it) }
+        if (uploads.problems.isNotEmpty()) {
+            views += button(UploadText.problemsButton(uploads)) { showProblems(uploads) }
+        }
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val shown = Library.shown(games, debuggable)
         for (game in shown) {
@@ -100,6 +111,15 @@ class HomeActivity : Activity() {
             startActivity(Intent(this, AboutActivity::class.java))
         }
         show(views)
+    }
+
+    /** Each recording the Mac didn't verify, with the desync's frame or the reason. */
+    private fun showProblems(uploads: UploadState.Summary) {
+        AlertDialog.Builder(this)
+            .setTitle("Not verified")
+            .setMessage(UploadText.problems(uploads.problems))
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     /** Starts [game], first asking for whatever a recording needs and doesn't have yet. */

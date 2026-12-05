@@ -21,6 +21,13 @@ data class Pairing(
     /** The Mac's name, shown in Settings. */
     val name: String,
 ) {
+    /**
+     * Which pairing this is, without the token: changes when `gth receive pair` runs against
+     * a receiver set up again. Kept with a refusal ([UploadState.blocked]) to see re-pairing.
+     */
+    val id: String
+        get() = Protocol.sha256("$certSha256 $token".toByteArray(Charsets.UTF_8))
+
     companion object {
         /** The pairing in [file], or null when the phone isn't paired or the file is bad. */
         fun load(file: File): Pairing? {

@@ -6,8 +6,10 @@ import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import io.github.zoeyyoussef.gth.Storage
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -20,9 +22,10 @@ import java.util.concurrent.TimeUnit
 class UploadQueue(private val context: Context) {
     /**
      * Called for every `RecordingFinished` and every `Rewound` clip. Safe to call twice for
-     * the same recording: the work is unique by directory name.
+     * the same recording: the work is unique by directory name. With [now] (Settings' "retry
+     * now"), a recording's waiting work is replaced, which restarts its backoff.
      */
-    fun enqueue(recordingDir: File) {
+    fun enqueue(recordingDir: File, now: Boolean = false) {
         val request = OneTimeWorkRequestBuilder<UploadWorker>()
             .setInputData(workDataOf(UploadWorker.KEY_DIR to recordingDir.path))
             // Unmetered only: start states are megabytes, and the Mac is on the home Wi-Fi.
@@ -32,21 +35,76 @@ class UploadQueue(private val context: Context) {
             // A sleeping Mac just delays the queue.
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build()
+        val policy = if (now) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         WorkManager.getInstance(context)
-            .enqueueUniqueWork("upload:${recordingDir.name}", ExistingWorkPolicy.KEEP, request)
+            .enqueueUniqueWork(workName(recordingDir), policy, request)
     }
 
-    /** Recordings still on the phone, by what is known of them, for Home's badge. */
-    // TODO(B5): count by the status the worker last saw. Store it beside each recording
-    // (a small `<name>.gthrec.upload` JSON file in recordingsDir: last status, detail,
-    // time), not in WorkManager's output data, which is pruned. Home shows queued,
-    // uploaded (stored/verifying), desynced and unverifiable; a desync shows its detail.
-    // Also: at app start, enqueue every complete recording in recordingsDir that has no
-    // final status (the process may have died between `RecordingFinished` and `enqueue`).
-    fun counts(recordingsDir: File): Counts {
-        val waiting = recordingsDir.listFiles { file -> file.name.endsWith(".gthrec") }.orEmpty()
-        return Counts(queued = waiting.size, desynced = 0, unverifiable = 0)
+    /**
+     * At app start, off the UI thread: finishes what a killed pass left and enqueues every
+     * recording that still needs a pass ([UploadState.reconcile]): the process may have
+     * died between `RecordingFinished` and [enqueue], and `unverifiable` ones are asked
+     * about again.
+     */
+    fun resumeAll(recordingsDir: File) {
+        if (resumeIfRepaired(recordingsDir)) return
+        for (dir in UploadState(recordingsDir).reconcile()) enqueue(dir)
     }
 
-    data class Counts(val queued: Int, val desynced: Int, val unverifiable: Int)
+    /**
+     * When Home shows, off the UI thread: if the Mac refused this phone and it has been
+     * paired again since (`gth receive pair --adb` writes the pairing without telling the
+     * app), lifts the refusal and restarts the waiting work now rather than after its
+     * backoff (up to hours). True if it did.
+     */
+    fun resumeIfRepaired(recordingsDir: File): Boolean {
+        val state = UploadState(recordingsDir)
+        val pairing = Pairing.load(Storage(context).pairingFile) ?: return false
+        if (!state.unblockIfRepaired(pairing.id)) return false
+        restart(state.reconcile())
+        return true
+    }
+
+    /**
+     * Settings' "retry now": every recording not verified or desynced, refused ones too,
+     * restarting its backoff. A pass that is running is left alone: replacing it would leave
+     * it running beside its replacement (a `Worker` isn't interrupted). Off the UI thread.
+     */
+    fun retryAll(recordingsDir: File) {
+        val state = UploadState(recordingsDir)
+        Pairing.load(Storage(context).pairingFile)?.let { state.unblockIfRepaired(it.id) }
+        restart(state.reconcile(includeRefused = true))
+    }
+
+    /** Enqueues [dirs] afresh (no backoff), leaving the ones whose pass is running alone. */
+    private fun restart(dirs: List<File>) {
+        val work = WorkManager.getInstance(context)
+        for (dir in dirs) {
+            val running = work.getWorkInfosForUniqueWork(workName(dir)).get()
+                .any { it.state == WorkInfo.State.RUNNING }
+            if (!running) enqueue(dir, now = true)
+        }
+    }
+
+    /**
+     * Deletes the recordings among [names] (the ones the confirmation showed) whose last
+     * status is still [status] (one of [UploadState.PROBLEMS]), after cancelling their work:
+     * the only way they leave the phone. Off the UI thread. Returns how many.
+     */
+    fun clear(recordingsDir: File, status: String, names: Set<String>): Int {
+        require(status in UploadState.PROBLEMS) { "only problems are cleared: $status" }
+        val state = UploadState(recordingsDir)
+        val dirs = state.withStatus(status).filter { it.name in names }
+        val work = WorkManager.getInstance(context)
+        for (dir in dirs) {
+            work.cancelUniqueWork(workName(dir)).result.get()
+            state.delete(dir)
+        }
+        return dirs.size
+    }
+
+    /** Home's and Settings' counts. Reads a few small files per recording. */
+    fun summary(recordingsDir: File): UploadState.Summary = UploadState(recordingsDir).summary()
+
+    private fun workName(recordingDir: File) = "upload:${recordingDir.name}"
 }

@@ -301,6 +301,53 @@ cores (docs/cores.md). Exit status: 0 on Ctrl-C, 2 on a usage or config error.
 
 ## Client
 
-*B5 writes this section* (the worker's steps are listed in `UploadWorker.kt`): the queue,
-the constraints (unmetered network, exponential backoff), discovery, and what Home and
-Settings show.
+The app's side, in `android/.../upload/` (docs/android.md, "Upload", for where it sits in
+the app). `UploadWorker.kt`'s class comment lists one pass's steps.
+
+**The queue.** Every finished recording and every rewind clip is enqueued as WorkManager
+work unique to its directory name (`upload:<name>`), so enqueuing twice is harmless. The
+recordings directory is the queue's truth: a recording is queued while its complete
+directory exists. When the app starts it finishes what a killed pass left and enqueues every
+recording without a final status again, including `unverifiable` ones (the Mac retries those
+whenever its receiver starts, after a ROM was added, say).
+
+**When it runs.** Only on an unmetered network, with exponential backoff from 30 s. A
+connection that fails, a 5xx, a response that isn't a status, or a status this build doesn't
+know is a retry. `stored` and `verifying` are retries too: the worker asks again later. A
+refusal of the phone rather than the recording (`401`, `403`, `404`: a token rotated by
+pairing again, a phone off the LAN, a receiver without this API) is retried as well, and Home
+and Settings say why while a recording waits, until the Mac accepts a request again. The
+phone notes which pairing was refused: when Home shows after `gth receive pair` replaced it,
+the waiting work restarts at once instead of after its backoff. Any other 4xx is final for that
+recording (`refused`): the worker stops asking until the user presses "Retry uploads now" in
+Settings. Passes that overlap (a retry, "Retry uploads now") need nothing special: the Mac
+answers the same PUT again with `200`, also after commit, and a repeated commit with the
+current status. A `409` means the Mac holds other content under the key: refused.
+
+**One pass.** Hash the five files (streamed), compute the key, `GET` the status. On
+`uploading`, `PUT` each file in `missing_files` in upload order, then `POST` the commit.
+Every step can be repeated after a kill, so a pass resumes where the Mac's `missing_files`
+say. A `missing_files` entry that isn't one of the five names is a refusal: the phone never
+sends anything else. On `verified` the phone deletes its copy; `desynced` and
+`unverifiable` keep it, with the Mac's detail.
+
+**Finding the Mac.** Each pass tries, in order, until one completes a TLS handshake with the
+pinned certificate: the addresses advertising `_gthrec._tcp` with `v=1` (an NsdManager
+browse of 2 s in all, then up to 2 s to resolve each of at most four services, IPv4 only),
+the address that last accepted a request, and the pairing's own address.
+A refused connection or another certificate moves on to the next address; the token is sent
+only after the pinned handshake. The pin is the whole identity: the certificate's host name
+and validity dates are not checked.
+
+**What the player sees.** Home shows the counts (waiting, on the Mac being verified,
+verified, desynced, unverifiable, and refused if any) and, when some recordings weren't
+verified, a button listing each with its status and the Mac's detail, and why the Mac refuses
+the phone if it does. Settings shows the same, when the Mac last accepted a request, "Retry
+uploads now" (re-enqueues everything not running, refused ones too, restarting the backoff),
+and one button per problem status to delete those recordings after a confirmation.
+
+**State on the phone.** Beside the recordings, never in WorkManager's data:
+`<name>.gthrec.upload` is the status the worker last saw for that recording (status,
+detail, time), and `uploads.json` holds the number of recordings verified so far, the
+address and time of the Mac's last accepted request, and why it refuses the phone, if it
+does.

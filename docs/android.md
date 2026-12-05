@@ -460,19 +460,45 @@ its APK is discarded.
 
 *Owner: B5 (`android/.../upload/`, the Settings and Home parts that show it).*
 
-The protocol, pairing and security are in docs/upload.md. In the app:
+The protocol, pairing and security are in docs/upload.md; how the client behaves (queue,
+retries, discovery, what Home and Settings show) is in its "Client" section. In the app:
 
-- `UploadQueue.enqueue` is called for every `recording_finished` and every `rewound` clip.
-  The recordings directory is the queue's truth; WorkManager only schedules.
+- `UploadQueue.enqueue` is called for every `recording_finished` and every `rewound` clip;
+  `HomeActivity` calls `UploadQueue.resumeAll` at start on its worker thread. The
+  recordings directory is the queue's truth; WorkManager only schedules.
 - `UploadWorker` runs one recording through the protocol (its class comment lists the
   steps) on an unmetered network with exponential backoff. **The phone deletes a recording
-  only when the Mac reports it `verified`.** `desynced` and `unverifiable` recordings stay
-  until the user clears them.
+  only when the Mac reports it `verified`** (`UploadState.markVerified`). `desynced`,
+  `unverifiable` and refused recordings stay until the user clears them in Settings.
+- `UploadWorker.step` (one pass), `UploadState` (the files below), `HttpsUploadClient` and
+  `PinnedTrustManager`, `UploadText` (Home's and Settings' strings) and `Protocol.kt` are
+  pure Kotlin, tested on the JVM. `Discovery` (NsdManager) and the WorkManager glue are
+  tested on the phone.
 - `Protocol.kt` holds the client's constants and checks, with the same test vectors as the
-  Mac's (`ProtocolTest.kt`, `tests/test_receive.py`).
+  Mac's (`ProtocolTest.kt`, `tests/test_receive.py`). `UploadFixtureTest` checks a real
+  recording made by the test core (`src/test/resources/upload/`, test data, not a ROM)
+  against the key the Mac's tests use for the same files.
 
-`TODO(B5)`: the HTTPS client with the pinned certificate, discovery, the worker's steps,
-the per-recording status file and the counts on Home.
+Beside the recordings (`UploadState`):
+
+```
+recordings/
+  <name>.gthrec/            queued while it is here and complete
+  <name>.gthrec.upload      {"status", "detail", "time"}: what the worker last saw
+  uploads.json              {"verified", "last_contact", "last_host", "last_port",
+                             "blocked", "blocked_time", "blocked_pairing"}
+```
+
+A status is a wire status or `refused`; a recording with no status file hasn't reached the
+Mac yet. Status files are written whole (aside, then renamed). The verified count goes up
+when a verified recording's status file is removed, after its directory is deleted, so a
+pass killed half-way is finished at the next start and counted once. A `Worker` isn't
+interrupted when WorkManager stops or replaces it, so a pass checks `isStopped` before every
+request and records nothing once stopped; "Retry uploads now" leaves running passes alone.
+
+`TODO(B5)` (on the phone, with the user): `Discovery.find` returns the Mac's address with
+the receiver advertising, an upload still works with mDNS blocked, and a full upload ends
+`verified` with the recording deleted.
 
 ## Tests
 

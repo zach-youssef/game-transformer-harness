@@ -17,17 +17,26 @@ import io.github.zoeyyoussef.gth.RewindLength
 import io.github.zoeyyoussef.gth.Settings
 import io.github.zoeyyoussef.gth.Storage
 import io.github.zoeyyoussef.gth.upload.Pairing
+import io.github.zoeyyoussef.gth.upload.UploadQueue
+import io.github.zoeyyoussef.gth.upload.UploadState
+import io.github.zoeyyoussef.gth.upload.UploadText
+import java.util.concurrent.Executors
 
 /**
  * Settings (docs/android.md, "Settings"): who records and under which license (both
  * required before the first game), how the picture is scaled, each game's rewind length and
  * "start over", and, read-only, the fixed recording constants and whether the phone is
- * paired with the Mac.
+ * paired with the Mac; then the uploads: retry now, and clearing the recordings the Mac
+ * didn't verify.
  */
 class SettingsActivity : Activity() {
     private lateinit var settings: Settings
     private lateinit var storage: Storage
     private lateinit var perGame: LinearLayout
+    private lateinit var uploads: LinearLayout
+
+    /** Reads and deletes recordings: never on the UI thread. */
+    private val worker = Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -35,6 +44,8 @@ class SettingsActivity : Activity() {
         storage = Storage(this)
         perGame = LinearLayout(this)
         perGame.orientation = LinearLayout.VERTICAL
+        uploads = LinearLayout(this)
+        uploads.orientation = LinearLayout.VERTICAL
         val column = LinearLayout(this)
         column.orientation = LinearLayout.VERTICAL
         column.setPadding(32, 96, 32, 32)
@@ -70,8 +81,9 @@ class SettingsActivity : Activity() {
         column.addView(label("Per game (changes here are kept at once)"))
         column.addView(perGame, MATCH_PARENT, WRAP_CONTENT)
         showPerGame()
-        // TODO(B5): the upload queue's details: clear desynced and unverifiable recordings
-        // (the only way they leave the phone), retry now, last contact with the Mac.
+        column.addView(label("Uploads"))
+        column.addView(uploads, MATCH_PARENT, WRAP_CONTENT)
+        showUploads()
 
         val save = Button(this)
         save.text = "Save"
@@ -115,6 +127,70 @@ class SettingsActivity : Activity() {
         for (gameId in resumable) {
             perGame.addView(button("Start $gameId over") { confirmStartOver(gameId) })
         }
+    }
+
+    /**
+     * The upload queue: the counts, when the Mac last answered, "retry now", and one button
+     * per kind of recording the Mac didn't verify, to delete them: the only way those leave
+     * the phone. Rebuilt after every change.
+     */
+    private fun showUploads() {
+        val recordings = storage.recordingsDir
+        worker.execute {
+            val summary = UploadQueue(applicationContext).summary(recordings)
+            runOnUiThread { if (!isDestroyed) showUploads(summary) }
+        }
+    }
+
+    private fun showUploads(summary: UploadState.Summary) {
+        uploads.removeAllViews()
+        uploads.addView(label(UploadText.counts(summary)))
+        val now = System.currentTimeMillis()
+        uploads.addView(label(UploadText.lastContact(summary.lastContactMs, now)))
+        UploadText.blocked(summary)?.let { uploads.addView(label(it)) }
+        val recordings = storage.recordingsDir
+        uploads.addView(
+            button("Retry uploads now") {
+                worker.execute {
+                    UploadQueue(applicationContext).retryAll(recordings)
+                    runOnUiThread { if (!isDestroyed) showUploads() }
+                }
+            },
+        )
+        if (summary.problems.isNotEmpty()) {
+            uploads.addView(label(UploadText.problems(summary.problems)))
+        }
+        for (status in UploadState.PROBLEMS) {
+            val names = summary.problems.filter { it.status == status }.map { it.name }.toSet()
+            if (names.isNotEmpty()) {
+                uploads.addView(
+                    button(UploadText.clearButton(status, names.size)) {
+                        confirmClear(status, names)
+                    },
+                )
+            }
+        }
+    }
+
+    /** Deletes the recordings [names] the Mac reported [status] for, after asking. */
+    private fun confirmClear(status: String, names: Set<String>) {
+        AlertDialog.Builder(this)
+            .setTitle(UploadText.clearButton(status, names.size) + "?")
+            .setMessage(UploadText.clearWarning(status))
+            .setPositiveButton("Delete") { _, _ ->
+                val recordings = storage.recordingsDir
+                worker.execute {
+                    UploadQueue(applicationContext).clear(recordings, status, names)
+                    runOnUiThread { if (!isDestroyed) showUploads() }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    override fun onDestroy() {
+        worker.shutdown()
+        super.onDestroy()
     }
 
     /** Deletes [gameId]'s resume state, after asking: the player's place is lost. */

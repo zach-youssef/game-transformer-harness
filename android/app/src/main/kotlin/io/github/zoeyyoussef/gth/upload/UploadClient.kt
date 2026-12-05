@@ -2,6 +2,19 @@ package io.github.zoeyyoussef.gth.upload
 
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.net.Socket
+import java.net.URI
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.X509ExtendedTrustManager
+import org.json.JSONException
+import org.json.JSONObject
 
 /**
  * The three requests of the protocol (docs/upload.md, "Requests"). An interface so the
@@ -27,36 +40,259 @@ interface UploadClient {
 class UploadRefused(val httpStatus: Int, val code: String, message: String) : Exception(message)
 
 /**
- * [UploadClient] over HTTPS to the paired Mac.
+ * [UploadClient] over HTTPS to the paired Mac (docs/upload.md, "Security model"), with
+ * `HttpsURLConnection` (no OkHttp). Pure of Android: tested on the JVM against a local HTTPS
+ * server (`HttpsUploadClientTest`).
+ *
+ * - **Trust** is the pinned certificate alone ([PinnedTrustManager]): no system
+ *   authorities, and any host name, since the certificate is self-signed for no particular
+ *   host.
+ * - **Where**: the first request tries [addresses] in order (discovery's, the last that
+ *   answered, the pairing's) until one completes the TLS handshake, and the client keeps
+ *   that one. A refused connection or another certificate moves on to the next.
+ * - **The token** goes in `Authorization: Bearer` and nowhere else: never in a log or an
+ *   exception's message.
+ * - **PUT streams** the file with a fixed length, never reading it whole.
+ *
+ * One instance serves one worker pass; it isn't shared between threads.
  */
-// TODO(B5): implement with HttpsURLConnection (no OkHttp):
-// - trust: an SSLContext whose X509TrustManager accepts exactly the leaf certificate whose
-//   DER SHA-256 equals pairing.certSha256 (compare with MessageDigest.isEqual) and nothing
-//   else, and a HostnameVerifier that accepts any name (the pin is the identity; the cert
-//   is self-signed for no particular host). Never fall back to the system trust store.
-// - address: `resolve` gives the host and port (NsdManager discovery of
-//   Protocol.SERVICE_TYPE, else the pairing's own); a discovered address is only a hint,
-//   the pin still decides.
-// - every request carries `Authorization: Bearer <token>`; the token never appears in a
-//   log or an exception message.
-// - PUT streams the file (setFixedLengthStreamingMode), never reading it whole into memory.
-// - map responses: 2xx parse the body with StatusReport.parse; 4xx throw UploadRefused
-//   with the body's `code`; 5xx and connection failures throw IOException.
-// Test with a local HTTPS server using a generated key in `src/test` (JVM): a matching pin
-// succeeds, another certificate fails, a wrong token is UploadRefused(401).
 class HttpsUploadClient(
     private val pairing: Pairing,
-    private val resolve: () -> Pair<String, Int>,
+    private val addresses: () -> List<Address>,
+    private val onReached: (Address) -> Unit = {},
 ) : UploadClient {
-    override fun status(key: String): StatusReport? = throw IOException(NOT_YET)
+    private val socketFactory = SSLContext.getInstance("TLS")
+        .apply { init(null, arrayOf(PinnedTrustManager(pairing.certSha256)), null) }
+        .socketFactory
+    private var reached: Address? = null
 
-    override fun putFile(key: String, name: String, file: File, sha256: String): Unit =
-        throw IOException(NOT_YET)
+    /** [onReached] is called once, on the first 2xx: a 401 is no sign of a working pairing. */
+    private var accepted = false
+
+    override fun status(key: String): StatusReport? =
+        parseStatus(request("GET", "recordings/${checked(key)}", null))
+
+    override fun putFile(key: String, name: String, file: File, sha256: String) {
+        require(name in Protocol.FILE_NAMES) { "not a recording file: $name" }
+        request("PUT", "recordings/${checked(key)}/files/$name", Body.OfFile(file, sha256))
+    }
 
     override fun commit(key: String, manifestJson: String): StatusReport? =
-        throw IOException(NOT_YET)
+        parseStatus(
+            request(
+                "POST",
+                "recordings/${checked(key)}/commit",
+                Body.OfJson(manifestJson.toByteArray()),
+            ),
+        )
+
+    private sealed interface Body {
+        class OfFile(val file: File, val sha256: String) : Body
+        class OfJson(val bytes: ByteArray) : Body
+    }
+
+    /** Sends one request and returns the body of a 2xx answer; throws as [UploadClient] says. */
+    private fun request(method: String, path: String, body: Body?): String {
+        val connection = connect(method, path, body)
+        try {
+            when (body) {
+                is Body.OfFile -> connection.outputStream.use { output ->
+                    body.file.inputStream().use { it.copyTo(output, 64 * 1024) }
+                }
+                is Body.OfJson -> connection.outputStream.use { it.write(body.bytes) }
+                null -> {}
+            }
+            val code = connection.responseCode
+            val stream = if (code < 400) connection.inputStream else connection.errorStream
+            val text = readCapped(stream)
+            return when (code) {
+                in 200..299 -> {
+                    if (!accepted) {
+                        accepted = true
+                        reached?.let(onReached)
+                    }
+                    text
+                }
+                in 400..499 -> throw refusal(code, text)
+                else -> throw IOException("the Mac answered HTTP $code to $method $path")
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /**
+     * A connection for [method] [path], connected (TCP and TLS) to the address in use, or to
+     * the first of [addresses] that completes a handshake with the pinned certificate.
+     */
+    private fun connect(method: String, path: String, body: Body?): HttpsURLConnection {
+        reached?.let { address ->
+            val connection = open(address, method, path, body)
+            try {
+                connection.connect()
+                return connection
+            } catch (error: IOException) {
+                reached = null // the next pass looks again
+                throw error
+            }
+        }
+        val candidates = addresses()
+        var last: IOException? = null
+        for (address in candidates) {
+            val connection = open(address, method, path, body)
+            try {
+                connection.connect()
+            } catch (error: IOException) {
+                last = error
+                continue
+            }
+            reached = address
+            return connection
+        }
+        throw IOException("the paired Mac isn't at any of ${candidates.size} addresses", last)
+    }
+
+    private fun open(
+        address: Address,
+        method: String,
+        path: String,
+        body: Body?,
+    ): HttpsURLConnection {
+        val versioned = "/v${Protocol.VERSION}/$path"
+        val url = URI("https", null, address.host, address.port, versioned, null, null).toURL()
+        val connection = url.openConnection() as HttpsURLConnection
+        connection.sslSocketFactory = socketFactory
+        connection.hostnameVerifier = ANY_HOST
+        connection.instanceFollowRedirects = false
+        connection.useCaches = false
+        connection.connectTimeout = CONNECT_TIMEOUT_MS
+        connection.readTimeout = READ_TIMEOUT_MS
+        connection.requestMethod = method
+        connection.setRequestProperty("Authorization", "Bearer ${pairing.token}")
+        connection.setRequestProperty("Accept", "application/json")
+        when (body) {
+            is Body.OfFile -> {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/octet-stream")
+                connection.setRequestProperty("X-Sha256", body.sha256)
+                connection.setFixedLengthStreamingMode(body.file.length())
+            }
+            is Body.OfJson -> {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setFixedLengthStreamingMode(body.bytes.size.toLong())
+            }
+            null -> {}
+        }
+        return connection
+    }
 
     private companion object {
-        const val NOT_YET = "uploads aren't implemented yet (B5)"
+        const val CONNECT_TIMEOUT_MS = 5_000
+        const val READ_TIMEOUT_MS = 60_000
+
+        /** The most of a response body read: statuses and refusals are small. */
+        const val MAX_RESPONSE_BYTES = 64 * 1024
+
+        /** The pin is the identity: the certificate names no particular host. */
+        val ANY_HOST = HostnameVerifier { _, _ -> true }
+
+        /** A key goes into a path: never anything but 64 lowercase hex digits. */
+        fun checked(key: String): String {
+            require(Protocol.isKey(key)) { "not a recording key" }
+            return key
+        }
+
+        fun readCapped(stream: InputStream?): String {
+            if (stream == null) return ""
+            stream.use { input ->
+                // readNBytes is API 33: read by hand, up to the cap.
+                val bytes = ByteArray(MAX_RESPONSE_BYTES)
+                var size = 0
+                while (size < bytes.size) {
+                    val read = input.read(bytes, size, bytes.size - size)
+                    if (read < 0) break
+                    size += read
+                }
+                return String(bytes, 0, size, Charsets.UTF_8)
+            }
+        }
+
+        fun parseStatus(text: String): StatusReport? =
+            try {
+                StatusReport.parse(text)
+            } catch (error: JSONException) {
+                throw IOException("the Mac's answer isn't a status", error)
+            }
+
+        fun refusal(code: Int, text: String): UploadRefused =
+            try {
+                val json = JSONObject(text)
+                val slug = json.optString("code", "http-$code")
+                UploadRefused(code, slug, json.optString("error", ""))
+            } catch (_: JSONException) {
+                UploadRefused(code, "http-$code", "the Mac refused the request")
+            }
     }
+}
+
+/**
+ * Trusts exactly the certificate whose DER SHA-256 is [certSha256] (64 hex digits), as the
+ * leaf, and nothing else: not the system's authorities, not a chain. Its validity dates are
+ * not checked: the pin, not a calendar, is what identifies the Mac. Extended, so neither the
+ * JVM nor Android wraps it with checks of its own (a host name).
+ */
+class PinnedTrustManager(certSha256: String) : X509ExtendedTrustManager() {
+    init {
+        require(Protocol.isKey(certSha256)) { "a pin is 64 lowercase hex digits" }
+    }
+
+    private val pin: ByteArray = ByteArray(32) { i ->
+        certSha256.substring(2 * i, 2 * i + 2).toInt(16).toByte()
+    }
+
+    private fun check(chain: Array<out X509Certificate>?) {
+        val leaf = chain?.firstOrNull() ?: throw CertificateException("no certificate")
+        val digest = MessageDigest.getInstance("SHA-256").digest(leaf.encoded)
+        if (!MessageDigest.isEqual(digest, pin)) {
+            throw CertificateException("not the paired Mac's certificate")
+        }
+    }
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) =
+        check(chain)
+
+    override fun checkServerTrusted(
+        chain: Array<out X509Certificate>?,
+        authType: String?,
+        socket: Socket?,
+    ) = check(chain)
+
+    override fun checkServerTrusted(
+        chain: Array<out X509Certificate>?,
+        authType: String?,
+        engine: SSLEngine?,
+    ) = check(chain)
+
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("the app never accepts connections")
+    }
+
+    override fun checkClientTrusted(
+        chain: Array<out X509Certificate>?,
+        authType: String?,
+        socket: Socket?,
+    ) {
+        throw CertificateException("the app never accepts connections")
+    }
+
+    override fun checkClientTrusted(
+        chain: Array<out X509Certificate>?,
+        authType: String?,
+        engine: SSLEngine?,
+    ) {
+        throw CertificateException("the app never accepts connections")
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 }
