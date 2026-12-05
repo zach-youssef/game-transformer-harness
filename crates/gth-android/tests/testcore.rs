@@ -133,6 +133,30 @@ fn wait_for(runtime: &Runtime, seen: &mut Vec<Event>, done: impl Fn(&[Event]) ->
     }
 }
 
+/// Shows `runtime`'s picture on a [`FakeTarget`] and returns its presents, for
+/// [`wait_for_frames`].
+fn watch_frames(runtime: &Runtime) -> Arc<Mutex<Vec<(usize, usize)>>> {
+    let presents = Arc::new(Mutex::new(Vec::new()));
+    runtime.set_surface(Box::new(FakeTarget {
+        view: (1, 1),
+        presents: presents.clone(),
+    }));
+    presents
+}
+
+/// Waits until at least `frames` more frames have run, failing after 20 s. A sleep can't
+/// promise that on a loaded machine. The game thread presents once per frame, and once
+/// more without a frame on a new surface or a rewind, so this waits for one extra present.
+fn wait_for_frames(presents: &Mutex<Vec<(usize, usize)>>, frames: usize) {
+    let count = || presents.lock().unwrap().len();
+    let target = count() + frames + 1;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while count() < target {
+        assert!(Instant::now() < deadline, "timed out waiting for frames");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn finished(events: &[Event]) -> Vec<PathBuf> {
     events
         .iter()
@@ -249,13 +273,14 @@ fn the_resume_state_carries_play_across_opens_and_is_refused_when_stale() {
     // A first session: play a little, then close without pausing first.
     let mut runtime = start(&dir.0, 100_000);
     assert!(runtime.events().drain().is_empty(), "no resume state yet");
+    let presents = watch_frames(&runtime);
     runtime.resume();
     let mut events = Vec::new();
     wait_for(&runtime, &mut events, |seen| {
         seen.iter()
             .any(|e| matches!(e, Event::RecordingStarted { .. }))
     });
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_frames(&presents, 12);
     runtime.close();
     events.extend(runtime.events().drain());
     assert_eq!(
@@ -338,13 +363,14 @@ fn a_rewind_holds_the_recording_open_and_resume_goes_on_in_it() {
         .input()
         .add(&dir.0.join("bindings"), 1, "Test Pad")
         .unwrap();
+    let presents = watch_frames(&runtime);
     runtime.resume();
     let mut events = Vec::new();
     wait_for(&runtime, &mut events, |seen| {
         seen.iter()
             .any(|e| matches!(e, Event::RecordingStarted { .. }))
     });
-    std::thread::sleep(Duration::from_millis(1200));
+    wait_for_frames(&presents, 72); // well past the 30 frames of rewind
     // The rewind hotkey (R3 in the template), as `Native.key` forwards it.
     let action = runtime
         .input()
@@ -374,7 +400,7 @@ fn a_rewind_holds_the_recording_open_and_resume_goes_on_in_it() {
 
     // Resume goes on in the same recording; pause then finishes that one recording.
     runtime.resume();
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_frames(&presents, 12);
     runtime.pause();
     events.extend(runtime.events().drain());
     let started = events
@@ -405,10 +431,11 @@ fn a_rewind_after_a_split_reaches_back_only_to_the_split() {
     // Ten seconds of rewind, a split every 120 frames (2 s at the test core's 60 fps).
     let mut runtime =
         Runtime::start(config(&dir.0, 10.0), load(), game(), None, None, 120).unwrap();
+    let presents = watch_frames(&runtime);
     runtime.resume();
     let mut events = Vec::new();
     wait_for(&runtime, &mut events, |seen| !finished(seen).is_empty());
-    std::thread::sleep(Duration::from_millis(200)); // a few frames into the next split
+    wait_for_frames(&presents, 1); // into the next split
     runtime.rewind();
     wait_for(&runtime, &mut events, |seen| {
         seen.iter().any(|e| matches!(e, Event::Rewound { .. }))
@@ -454,13 +481,14 @@ fn a_panic_on_the_game_thread_is_reported_and_the_recording_is_kept() {
     let _serial = serial();
     let dir = TempDir::new();
     let mut runtime = start(&dir.0, 100_000);
+    let presents = watch_frames(&runtime);
     runtime.resume();
     let mut events = Vec::new();
     wait_for(&runtime, &mut events, |seen| {
         seen.iter()
             .any(|e| matches!(e, Event::RecordingStarted { .. }))
     });
-    std::thread::sleep(Duration::from_millis(100)); // a few frames in the recording
+    wait_for_frames(&presents, 6); // a few frames in the recording
 
     runtime.set_surface(Box::new(PanickingTarget));
     wait_for(&runtime, &mut events, |seen| {
