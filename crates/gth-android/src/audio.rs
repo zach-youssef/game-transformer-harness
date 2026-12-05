@@ -4,7 +4,7 @@
 //! (cpal on AAudio) on Android and is silent elsewhere.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gth_play::audio::{Resampler, rate_step};
@@ -131,6 +131,9 @@ pub struct AudioOut {
     #[cfg(target_os = "android")]
     stream: cpal::Stream,
     playing: bool,
+    /// Set by the device's error callback when the stream is gone for good (AAudio
+    /// disconnects it when the route changes, e.g. headphones unplugged).
+    lost: Arc<AtomicBool>,
 }
 
 impl AudioOut {
@@ -168,6 +171,12 @@ impl AudioOut {
     pub fn underruns(&self) -> u64 {
         self.mixer.queue.underruns()
     }
+
+    /// Whether the device is gone and plays nothing more: drop this and
+    /// [`open`](Self::open) again, which takes the new default route.
+    pub fn lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
 }
 
 /// cpal on Android (AAudio). It needs `ndk_context` initialised with the app's context,
@@ -179,14 +188,20 @@ mod device {
 
     use super::{AudioOut, Mixer, Queue};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     // TODO(B2b): check on the phone. This is the desktop's `sound.rs` on cpal's portable
     // API and has never run on Android: CI only compiles it. To do there:
-    // - ask for a low-latency stream (cpal's `BufferSize::Fixed` at the device's burst
-    //   size) and report the latency it gives (docs/android.md, "Audio");
-    // - recover from `StreamError::DeviceNotAvailable` (headphones unplugged: AAudio
-    //   disconnects the stream) by reopening, with a warning event, instead of going
-    //   silent until the next open;
+    // - sound plays, and the latency it has. The stream is AAudio's default performance
+    //   mode (decided: measure first, docs/android.md "Audio"). If the latency is audible,
+    //   either enable cpal's `realtime` feature (it then asks for `LowLatency`, but adds
+    //   `audio_thread_priority` to Cargo.lock) or replace this module with an output on
+    //   `ndk::audio` (ndk's `audio` feature, no new crate) asking for `LowLatency`.
+    //   `BufferSize::Fixed` alone doesn't change the mode;
+    // - unplugging headphones mid-game: the error callback marks the stream lost, the game
+    //   thread reopens it on the new route with a warning (`Game::frame`). Also unplug
+    //   while paused and while held (sound must come back on resume), and measure how
+    //   long the game thread stalls on the reopen;
     // - ALE games have no sound: `open` isn't called for a core whose sample rate is 0
     //   (`Mixer::new` refuses it) and that must stay a silent game, not a warning.
     pub(super) fn open(core_rate: f64) -> Result<AudioOut, String> {
@@ -197,15 +212,17 @@ mod device {
         let config: StreamConfig = supported.config();
         let mixer = Mixer::new(core_rate, f64::from(config.sample_rate))?;
         let queue = mixer.queue();
+        let lost = Arc::new(AtomicBool::new(false));
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => build::<f32>(&device, &config, queue),
-            SampleFormat::I16 => build::<i16>(&device, &config, queue),
+            SampleFormat::F32 => build::<f32>(&device, &config, queue, lost.clone()),
+            SampleFormat::I16 => build::<i16>(&device, &config, queue, lost.clone()),
             other => return Err(format!("unsupported sample format {other}")),
         }?;
         Ok(AudioOut {
             mixer,
             stream,
             playing: false,
+            lost,
         })
     }
 
@@ -222,6 +239,7 @@ mod device {
         device: &cpal::Device,
         config: &StreamConfig,
         queue: Arc<Queue>,
+        lost: Arc<AtomicBool>,
     ) -> Result<Stream, String> {
         let channels = usize::from(config.channels);
         // Kept by the callback, so it allocates only when the device's buffer grows.
@@ -236,7 +254,17 @@ mod device {
                         *out = T::from_sample(sample);
                     }
                 },
-                |_error| {},
+                // Runs on AAudio's error thread: only flag it, the game thread reopens.
+                // Underruns (`Xrun`) are counted by the queue; the rest leave the stream
+                // playing.
+                move |error: cpal::Error| {
+                    if matches!(
+                        error.kind(),
+                        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
+                    ) {
+                        lost.store(true, Ordering::Relaxed);
+                    }
+                },
                 None,
             )
             .map_err(|e| e.to_string())

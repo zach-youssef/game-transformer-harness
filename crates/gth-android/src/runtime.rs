@@ -139,6 +139,8 @@ impl Runtime {
             since_split: 0,
             frames: 0,
             late_frames: 0,
+            lost_underruns: 0,
+            sound_lost: false,
             samples: Vec::new(),
         };
         let (commands, receiver) = channel();
@@ -256,6 +258,10 @@ struct Game {
     since_split: u64,
     frames: u64,
     late_frames: u64,
+    /// Underruns of audio devices lost since open (a reopened device counts from 0).
+    lost_underruns: u64,
+    /// The device went away and no other could be opened: `resume` tries once more.
+    sound_lost: bool,
     /// One frame's audio, reused.
     samples: Vec<i16>,
 }
@@ -287,13 +293,10 @@ impl Game {
     /// Runs until `Close` or until every [`Runtime`] sender is gone.
     fn play(&mut self, commands: &Receiver<Message>) {
         // A core with no sound (ALE) reports no rate: silent, not a warning.
-        if self.sample_rate > 0.0 {
-            match AudioOut::open(self.sample_rate) {
-                Ok(audio) => self.audio = Some(audio),
-                Err(error) => self.events.push(Event::Warning {
-                    message: format!("no sound: {error}"),
-                }),
-            }
+        if self.sample_rate > 0.0
+            && let Err(error) = self.open_audio()
+        {
+            self.warn(format!("no sound: {error}"));
         }
         loop {
             // Running: take what is waiting, then run a frame. Otherwise sleep on the
@@ -366,6 +369,9 @@ impl Game {
             return;
         }
         self.session.core_mut().take_audio(&mut self.samples);
+        if self.audio.as_ref().is_some_and(AudioOut::lost) {
+            self.reopen_audio();
+        }
         if let Some(audio) = &mut self.audio {
             audio.push(&self.samples);
         }
@@ -419,6 +425,9 @@ impl Game {
                 }
             },
         }
+        if self.sound_lost {
+            self.reopen_audio();
+        }
         if self.session.is_paused() {
             self.session.toggle_pause();
         }
@@ -450,7 +459,8 @@ impl Game {
         self.events.push(Event::Stats {
             frames: self.frames,
             late_frames: self.late_frames,
-            audio_underruns: self.audio.as_ref().map_or(0, AudioOut::underruns),
+            audio_underruns: self.lost_underruns
+                + self.audio.as_ref().map_or(0, AudioOut::underruns),
         });
     }
 
@@ -494,6 +504,30 @@ impl Game {
             }
         }
         self.since_split = 0;
+    }
+
+    /// Opens the default output device; `Err` says why there is none (play goes on
+    /// silently).
+    fn open_audio(&mut self) -> Result<(), String> {
+        self.audio = Some(AudioOut::open(self.sample_rate)?);
+        Ok(())
+    }
+
+    /// The device went away (headphones unplugged: AAudio disconnects the stream): open
+    /// the new default route, so sound goes on there instead of stopping until the next
+    /// open, and say how it went in one warning. One attempt per loss; when it fails (the
+    /// route may still be switching) the game goes on silently and the next `resume`
+    /// tries once more, so a pause and resume brings sound back without a retry loop.
+    fn reopen_audio(&mut self) {
+        if let Some(lost) = self.audio.take() {
+            self.lost_underruns += lost.underruns();
+        }
+        let outcome = match self.open_audio() {
+            Ok(()) => "sound moves to the new one".to_owned(),
+            Err(error) => format!("no sound until the next resume ({error})"),
+        };
+        self.sound_lost = self.audio.is_none();
+        self.warn(format!("the sound device changed: {outcome}"));
     }
 
     fn quiet(&mut self) {

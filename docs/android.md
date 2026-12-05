@@ -164,8 +164,8 @@ Rules:
 
 ## Runtime
 
-*Owner: B2b (`crates/gth-android/src/*`). The portable part below is implemented and
-host-tested; B2b's work is the device half and the open questions marked `TODO(B2b)`.*
+*Owner: B2b (`crates/gth-android/src/*`). Implemented and host-tested; what is left needs
+the phone and is marked `TODO(B2b)` (listed at the end of this section).*
 
 The loop (`runtime.rs`, `Game::frame`): read the mask; `Session::run_frame` (emulate and
 record); forward the session's events; take the frame's audio into the queue; show the
@@ -200,10 +200,11 @@ phone.
 not the session's, so a game closed and opened again within a second never reuses a name.
 
 **What B2b does on the phone** (each with the user present, results into this section):
-the window target shows the right colours with no skew or tearing; sound plays and its
-latency is reported; a low-latency stream is requested; the stream recovers when headphones
-are unplugged; ALE games (no sound) stay silent without a warning; `setContext` twice is
-harmless; late frames and underruns over a 20-minute session per core.
+the window target shows the right colours with no skew or tearing, and follows a fold and
+an unfold; sound plays and its latency is measured; the stream moves to the speaker when
+headphones are unplugged, also while paused or held (sound comes back on resume), and how
+long the game thread stalls on that reopen; ALE games (no sound) stay silent without a
+warning; late frames and underruns over a 20-minute session per core.
 
 ### Display
 
@@ -228,6 +229,18 @@ changes a recording.
 control (`gth_play::audio`), aiming to keep `TARGET_SECONDS` (50 ms) queued; the device's
 callback pulls from the queue and counts what it didn't get (underruns). The device stops
 while paused and the queue is cleared. A core with no sound (ALE) opens no device.
+
+The stream is cpal's default on AAudio: AAudio's default performance mode, not
+`LowLatency`. Decided: measure the latency on the phone first. cpal asks for `LowLatency`
+only with its `realtime` feature, which adds a crate (`audio_thread_priority`); if the
+latency is audible, that or an output written on `ndk::audio` is the follow-up.
+
+When AAudio disconnects the stream (the route changed: headphones unplugged), the error
+callback marks it lost and the game thread opens the new default device before the next
+frame's sound, with one `warning` saying how it went. When that open fails (the route may
+still be switching), play goes on silently and the next resume tries once more; there is no
+retry loop.
+`stats`' `audio_underruns` adds up every device's.
 
 ### Bindings
 
