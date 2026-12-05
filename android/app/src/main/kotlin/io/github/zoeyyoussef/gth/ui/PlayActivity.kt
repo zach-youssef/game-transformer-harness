@@ -4,11 +4,14 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.input.InputManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -19,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
@@ -31,9 +35,9 @@ import io.github.zoeyyoussef.gth.NativeEvent
 import io.github.zoeyyoussef.gth.NativeException
 import io.github.zoeyyoussef.gth.Settings
 import io.github.zoeyyoussef.gth.Storage
+import io.github.zoeyyoussef.gth.SurfaceSize
 import io.github.zoeyyoussef.gth.upload.UploadQueue
 import java.io.File
-import kotlin.math.roundToInt
 
 /**
  * The Play screen (docs/android.md, "Screens" and "Threading"): a `SurfaceView` for the
@@ -63,6 +67,14 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     private var resumed = false
     private var scaleMode = Settings.SCALE_FULL_WIDTH
     private var video: NativeEvent.Video? = null
+    private lateinit var root: FrameLayout
+    private lateinit var recMark: TextView
+    /** The controllers passed to [Native.controllerAdded], by device id, with their names. */
+    private val controllers = HashMap<Int, String>()
+    /** Devices whose [Native.controllerAdded] failed, with their name: told once. */
+    private val refused = HashMap<Int, String>()
+    /** The screen's size in dp when last seen: a change while playing is a fold or unfold. */
+    private var screenDp = 0 to 0
 
     private val poll = object : Runnable {
         override fun run() {
@@ -83,8 +95,9 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         val settings = Settings(this)
         scaleMode = settings.scale
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        screenDp = resources.configuration.let { it.screenWidthDp to it.screenHeightDp }
         setContentView(buildLayout())
-        hideSystemBars()
+        enterImmersive()
         (getSystemService(Context.INPUT_SERVICE) as InputManager)
             .registerInputDeviceListener(this, ui)
 
@@ -163,8 +176,13 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     // --- Layout ---------------------------------------------------------------------------
 
     private fun buildLayout(): View {
-        val root = FrameLayout(this)
+        root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
+        root.setOnApplyWindowInsetsListener { _, insets -> applyInsets(insets) }
+        // Whenever the space changes (insets, a fold): the picture is sized from it.
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) video?.let { layoutSurface(it) }
+        }
         surface = SurfaceView(this)
         surface.holder.addCallback(this)
         // Sized from the first Video event; until then nothing is shown.
@@ -189,6 +207,16 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
             menu,
             FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM),
         )
+        recMark = TextView(this)
+        recMark.text = "● REC"
+        recMark.textSize = 12f
+        recMark.setTextColor(Color.RED)
+        recMark.setPadding(16, 8, 16, 8)
+        recMark.visibility = View.GONE
+        root.addView(
+            recMark,
+            FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END),
+        )
         showMenu("Loading…")
         return root
     }
@@ -208,38 +236,90 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     }
 
     /**
-     * Sizes the `SurfaceView` for the shown picture (docs/android.md, "Display"): the full
-     * width at the game's aspect ratio, or in integer mode exactly the picture times the
-     * largest whole number that fits the width, centred. Always at the top.
+     * Sizes the `SurfaceView` for the shown picture (docs/android.md, "Display";
+     * [SurfaceSize]) within the root's space net of the cutout's padding. Always at the
+     * top, centred.
      */
-    // TODO(B3): check both modes on the phone with a 4:3 game and a tate game (the buffer
-    // the native side posts is the picture times floor(viewWidth / pictureWidth), so in
-    // integer mode the view must be exactly that many pixels or the compositor resamples).
-    // Also: a picture taller than the screen at full width (none of today's games) should
-    // be fitted by height instead.
+    // TODO(B3): on the phone, check both modes with a 4:3 game and a tate game: in integer
+    // mode the view must be exactly the posted buffer or the compositor resamples it.
     private fun layoutSurface(video: NativeEvent.Video) {
-        val available = (surface.parent as View).width
-        if (available == 0 || video.width == 0) return
+        val size = SurfaceSize.of(
+            integer = scaleMode == Settings.SCALE_INTEGER,
+            availableWidth = root.width - root.paddingLeft - root.paddingRight,
+            availableHeight = root.height - root.paddingTop - root.paddingBottom,
+            width = video.width,
+            height = video.height,
+            aspect = video.aspect,
+        ) ?: return
         val params = surface.layoutParams as FrameLayout.LayoutParams
-        if (scaleMode == Settings.SCALE_INTEGER) {
-            val scale = maxOf(1, available / video.width)
-            params.width = video.width * scale
-            params.height = video.height * scale
-        } else {
-            params.width = available
-            params.height = (available / video.aspect).roundToInt()
+        val gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        val (width, height) = size
+        if (params.width == width && params.height == height && params.gravity == gravity) {
+            return // unchanged: a new layout would only come back here
         }
-        params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        params.width = width
+        params.height = height
+        params.gravity = gravity
         surface.layoutParams = params
     }
 
-    private fun hideSystemBars() {
-        // TODO(B3): immersive mode on the user's phone (API 30+: windowInsetsController
-        // with BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE), and keep the picture clear of the
-        // camera cutout at the top (layoutInDisplayCutoutMode / the cutout's inset).
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.hide(WindowInsets.Type.systemBars())
+    /**
+     * Full screen, with the bars back for a moment on a swipe from the edge. The window
+     * draws under the cutout and the bars (which Android 15 enforces for this targetSdk
+     * anyway); [applyInsets] keeps the picture and the menu clear of them.
+     */
+    // TODO(B3): on the phone, check the picture clears the camera cutout and a swipe
+    // brings the bars back over the game without moving it.
+    @Suppress("DEPRECATION")
+    private fun enterImmersive() {
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.also {
+                it.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
         }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        }
+    }
+
+    /**
+     * Pads the root by the cutout (the picture stays clear of the camera), and the menu's
+     * bottom by the navigation bar even while it is hidden, so a swipe that shows the bar
+     * never covers the Quit button.
+     */
+    @Suppress("DEPRECATION")
+    private fun applyInsets(insets: WindowInsets): WindowInsets {
+        // Every DisplayCutout call stays inside the check: lint's NewApi doesn't follow a
+        // nullable value out of it.
+        if (Build.VERSION.SDK_INT >= 28) {
+            val cutout = insets.displayCutout
+            root.setPadding(
+                cutout?.safeInsetLeft ?: 0,
+                cutout?.safeInsetTop ?: 0,
+                cutout?.safeInsetRight ?: 0,
+                0,
+            )
+        }
+        val navigation = if (Build.VERSION.SDK_INT >= 30) {
+            insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom
+        } else {
+            insets.stableInsetBottom
+        }
+        menu.setPadding(48, 48, 48, 48 + navigation)
+        // The padding changes the space but not the root's size, which the layout
+        // listener watches.
+        video?.let { layoutSurface(it) }
+        return insets
     }
 
     // --- Surface --------------------------------------------------------------------------
@@ -300,21 +380,42 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     override fun onInputDeviceAdded(deviceId: Int) {
         val device = InputDevice.getDevice(deviceId) ?: return
         if (handle == 0L || device.isVirtual || !isController(device.sources)) return
+        if (deviceId in controllers) return
         try {
             Native.controllerAdded(handle, deviceId, device.name)
+            controllers[deviceId] = device.name
+            refused.remove(deviceId)
         } catch (error: NativeException) {
             // An invalid bindings file: the message names it. The controller does nothing.
-            toast(error.message ?: "controller ignored")
+            // Said once per device and name, not on each of its change callbacks.
+            if (refused.put(deviceId, device.name) != device.name) {
+                toast(error.message ?: "controller ignored")
+            }
         }
     }
 
     override fun onInputDeviceRemoved(deviceId: Int) {
-        if (handle != 0L) Native.controllerRemoved(handle, deviceId)
+        refused.remove(deviceId)
+        if (controllers.remove(deviceId) != null && handle != 0L) {
+            Native.controllerRemoved(handle, deviceId)
+        }
     }
 
+    /**
+     * A controller that changes identity under the same id (8BitDo pads switch mode and
+     * name) is removed and added again, so its bindings are looked up by the new name; one
+     * that becomes a controller is added.
+     */
+    // TODO(B3): on the phone, check what the user's controller does on a mode switch
+    // (same id with a new name, or a remove and an add, which needs nothing here).
     override fun onInputDeviceChanged(deviceId: Int) {
-        // TODO(B3): check what the user's controller does on a mode switch (8BitDo pads
-        // change identity): if its name changes, remove and add it again here.
+        val device = InputDevice.getDevice(deviceId)
+        val known = controllers[deviceId]
+        val same = device != null && device.name == known && isController(device.sources)
+        if (known != null && !same) {
+            onInputDeviceRemoved(deviceId)
+        }
+        onInputDeviceAdded(deviceId)
     }
 
     // --- Events ---------------------------------------------------------------------------
@@ -336,7 +437,11 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                     paused = event.paused
                     if (event.paused) showMenu("Paused") else menu.visibility = View.GONE
                 }
-                is NativeEvent.RecordingFinished -> uploads.enqueue(File(event.dir))
+                is NativeEvent.RecordingStarted -> recMark.visibility = View.VISIBLE
+                is NativeEvent.RecordingFinished -> {
+                    recMark.visibility = View.GONE
+                    uploads.enqueue(File(event.dir))
+                }
                 is NativeEvent.Rewound -> {
                     uploads.enqueue(File(event.clip))
                     showMenu("Rewound: resume when ready")
@@ -345,10 +450,12 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
                     toast("Starting from the beginning: ${event.reason}")
                 is NativeEvent.Warning -> toast(event.message)
                 is NativeEvent.Fatal -> fail(event.message)
-                is NativeEvent.RecordingStarted, is NativeEvent.Stats -> {
-                    // TODO(B3): a small "REC" mark while recording; E1 reads Stats (late
-                    // frames, audio underruns) from a debug overlay or logcat.
-                }
+                // For E1's measurements: `adb logcat -s gth`.
+                is NativeEvent.Stats -> Log.i(
+                    LOG_TAG,
+                    "frames ${event.frames}, late ${event.lateFrames}, " +
+                        "audio underruns ${event.audioUnderruns}",
+                )
             }
         }
     }
@@ -373,14 +480,28 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
     override fun onResume() {
         super.onResume()
         resumed = true
-        hideSystemBars()
+        enterImmersive()
         // Stays paused: the player resumes from the menu (or the pause hotkey).
         if (handle != 0L) startPolling()
     }
 
-    // TODO(B3): folding the phone mid-game must pause (the user's rule). With
-    // configChanges set, a fold arrives in onConfigurationChanged without onPause: call
-    // Native.pause there when the screen layout changes, and lay the surface out again.
+    /**
+     * Folding or unfolding the phone mid-game pauses it (the user's rule). With
+     * configChanges set, a fold arrives here without onPause; any change of the screen's
+     * size counts, which also covers a multi-window resize. The surface is laid out again
+     * by the root's layout listener, and surfaceChanged passes the new size on.
+     */
+    // TODO(B3): on the phone, check a fold mid-game pauses and the picture is resized.
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val size = newConfig.screenWidthDp to newConfig.screenHeightDp
+        if (size != screenDp) {
+            screenDp = size
+            // Not gated on [paused]: that only changes when the event is polled, so a
+            // fold just after a resume would be missed. Pausing a paused game is a no-op.
+            if (handle != 0L) Native.pause(handle)
+        }
+    }
 
     override fun onDestroy() {
         (getSystemService(Context.INPUT_SERVICE) as InputManager)
@@ -407,6 +528,7 @@ class PlayActivity : Activity(), SurfaceHolder.Callback, InputManager.InputDevic
         private const val EXTRA_GAME = "game"
         private const val EXTRA_REWIND_SECONDS = "rewind_seconds"
         private const val EVENT_POLL_MS = 100L
+        private const val LOG_TAG = "gth"
 
         /** The intent that plays [gameId] with the player's rewind length for it. */
         fun newIntent(context: Context, gameId: String, rewindSeconds: Float): Intent =
