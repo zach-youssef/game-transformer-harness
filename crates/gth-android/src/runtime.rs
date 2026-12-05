@@ -477,11 +477,11 @@ impl Game {
 
     /// Finishes the running recording and starts the next from the current state, between
     /// two frames, so the two hold consecutive frames and nothing is lost between them.
-    // TODO(B2b): a split drops the session's rewind ring (the new recording's ring starts
-    // empty), so a death in the first seconds after a split rewinds less far than
-    // `rewind_seconds`. Decide with the supervisor whether that matters (options: delay a
-    // split while `lives` dropped recently; split only when the ring could be carried).
-    // Test whatever is chosen in `tests/testcore.rs` beside the split test.
+    ///
+    /// The new recording's rewind ring starts empty (gth-play keeps one per recording), so
+    /// for `rewind_seconds` after a split a rewind reaches back only to the split. Decided
+    /// so (docs/android.md, "Runtime"): carrying the ring would rewind into a finished,
+    /// maybe uploaded recording; `tests/testcore.rs` pins it.
     fn split(&mut self) {
         for _ in 0..2 {
             match self.session.toggle_recording() {

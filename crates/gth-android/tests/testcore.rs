@@ -395,6 +395,58 @@ fn a_rewind_holds_the_recording_open_and_resume_goes_on_in_it() {
     assert_eq!(Recording::open(&dirs[0]).unwrap().meta.rewind.len(), 1);
 }
 
+/// A split starts the next recording with an empty rewind ring (decided: docs/android.md,
+/// "Splits"): a rewind soon after reaches back only to the split, never into the finished
+/// recording, which stays as it was.
+#[test]
+fn a_rewind_after_a_split_reaches_back_only_to_the_split() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    // Ten seconds of rewind, a split every 120 frames (2 s at the test core's 60 fps).
+    let mut runtime =
+        Runtime::start(config(&dir.0, 10.0), load(), game(), None, None, 120).unwrap();
+    runtime.resume();
+    let mut events = Vec::new();
+    wait_for(&runtime, &mut events, |seen| !finished(seen).is_empty());
+    std::thread::sleep(Duration::from_millis(200)); // a few frames into the next split
+    runtime.rewind();
+    wait_for(&runtime, &mut events, |seen| {
+        seen.iter().any(|e| matches!(e, Event::Rewound { .. }))
+    });
+    let (from, to) = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Rewound { from, to, .. } => Some((*from, *to)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(to, 0, "back to the split's first frame: {events:?}");
+    assert!(
+        from > 0 && from < 120,
+        "from inside the second split: {events:?}"
+    );
+    runtime.pause();
+    events.extend(runtime.events().drain());
+    runtime.close();
+    drop(runtime);
+
+    let dirs = finished(&events);
+    assert_eq!(dirs.len(), 2, "{events:?}");
+    let first = Recording::open(&dirs[0]).unwrap();
+    assert_eq!(first.meta.frames, 120);
+    assert!(
+        first.meta.rewind.is_empty(),
+        "the finished split is untouched"
+    );
+    assert_eq!(Recording::open(&dirs[1]).unwrap().meta.rewind.len(), 1);
+    for recording_dir in &dirs {
+        Replayer::new(Recording::open(recording_dir).unwrap(), load())
+            .unwrap()
+            .run_to_end()
+            .unwrap();
+    }
+}
+
 /// A panic on the game thread ends play, but not silently: the app is told why, and what
 /// was played until then is a complete recording.
 #[test]

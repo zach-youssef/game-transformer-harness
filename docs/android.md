@@ -185,7 +185,10 @@ on disk when `rewound` is sent.
 
 **Splits.** Every `SPLIT_SECONDS` of frames the running recording is finished and the next
 started between two frames, so they hold consecutive frames. A killed process loses at most
-one split. Open (`TODO(B2b)` at `Game::split`): a split empties the session's rewind ring.
+one split. Each recording has its own rewind ring, so the new one's starts empty: for
+`rewind_seconds` after a split, a rewind reaches back only to the split, never into the
+finished (maybe uploaded) recording. Decided so: about `rewind_seconds` / 300 of deaths
+fall there (3 % at 10 s), and carrying the ring would make two recordings overlap.
 
 **Pacing** is a sleep to the next frame's deadline at the core's own rate
 (`av_info().fps`); more than a frame behind, the loop skips ahead and counts a late frame
@@ -360,6 +363,7 @@ the per-recording status file and the counts on Home.
 |---|---|---|
 | Key table, bindings, pads, input, config, events, display maths, audio queue | unit tests in `crates/gth-android/src/*` | `cargo test`, every OS |
 | The game thread on the test core: splits that each replay, pause making everything durable, the resume state (kept, refused when stale or damaged), a rewind holding the recording open, the display target, a panic on the thread reported as `fatal` with the recording kept | `crates/gth-android/tests/testcore.rs` | `cargo test`, every OS |
+| A rewind just after a split reaches back only to the split (the new recording's ring starts empty); the finished split is untouched and both replay | `crates/gth-android/tests/testcore.rs`, `a_rewind_after_a_split_reaches_back_only_to_the_split` | `cargo test`, every OS |
 | `Native.kt` and `jni.rs` declare the same functions with as many parameters | `crates/gth-android/tests/contract.rs` | `cargo test`, every OS |
 | The Android-only Rust compiles and lints; the library links and exports the JNI functions | CI job `android` | Linux |
 | Event and game-list parsing, the upload protocol's client side | `android/app/src/test/` (JVM) | CI job `android-app` |
