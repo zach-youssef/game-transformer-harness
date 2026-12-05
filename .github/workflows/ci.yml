@@ -215,8 +215,9 @@ jobs:
           ./gradlew --no-daemon -Pgth.native=skip -Pgth.debugKeystore="$RUNNER_TEMP/ci.keystore" \
             assembleDebug lintDebug testDebugUnitTest
 
-      # The APK holds no native code at all (no cores: plan decision D4), and is signed with
-      # the key given, which is what keeps a phone's installs updating in place.
+      # The APK holds no native code at all (no cores: plan decision D4), carries the files
+      # About shows, and is signed with the key given, which is what keeps a phone's
+      # installs updating in place.
       - name: Check the APK
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
@@ -225,7 +226,13 @@ jobs:
             echo "the APK holds native libraries; CI builds it without any" >&2
             exit 1
           fi
-          grep -qx 'assets/cores.lock' "$RUNNER_TEMP/apk.txt"
+          for asset in cores.lock LICENSE licences/GPL-2.0.txt licences/fbneo.txt \
+              licences/genesis_plus_gx.txt; do
+            grep -qx "assets/$asset" "$RUNNER_TEMP/apk.txt" || {
+              echo "the APK lacks assets/$asset" >&2
+              exit 1
+            }
+          done
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V |
             tail -n 1)
           "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"

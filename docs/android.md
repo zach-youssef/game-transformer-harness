@@ -278,7 +278,7 @@ the device behaviour and the items marked `TODO(B3)` are B3's.*
 | Home (`HomeActivity`) | "Continue <last game>", the upload count, every game with what it lacks (ready games first, each group by id), and one selectable `adb push` line per missing ROM, parent set or BIOS file, with the phone's real paths (`Library`). The test core's game shows only in a debuggable build that bundles it | Starts a game; first sends the player to Settings if player or license is empty, and asks the game's rewind length if it was never chosen |
 | Play (`PlayActivity`) | The game at the top; the pause menu (Resume, Rewind, Quit) at the bottom | Passes the surface, keys, axes and lifecycle to `Native`; reacts to events |
 | Settings (`SettingsActivity`) | Player, license, scaling, the fixed recording constants, the pairing | Saves them |
-| About (`AboutActivity`) | The build; licence notices (`TODO(B3)`) | |
+| About (`AboutActivity`) | The build, the cores in it, each pinned core's licence and source link (cores.lock's repo at its commit), and the notices: the harness's MIT `LICENSE` and the cores' files in `assets/licences/` | |
 
 **Lifecycle.** `onPause` calls `Native.pause` first, which returns only when the recording
 and the resume state are on disk, then queues what finished. Coming back never resumes by
@@ -330,6 +330,11 @@ CI or a worker (docs/roms.md).
   (with `brew install zstd pkg-config`). It type-checks and lints, which needs no linker;
   the pkg-config variables only stop `zstd-sys` from compiling C for a target the Mac has no
   compiler for. Give it its own `CARGO_TARGET_DIR`.
+- **JVM unit tests** (`./gradlew testDebugUnitTest`) run with `android/app` as the working
+  directory: `LicencesTest` reads `../../cores.lock` and `src/main/assets/licences/` from
+  there. The ones for plain-Kotlin files (no Android classes) also
+  compile and run without the SDK, with Homebrew's `kotlinc` and the junit 4 jar, from that
+  same directory; keep logic out of the Activities so it stays that way.
 
 Gradle properties and tasks the app module adds (`android/app/build.gradle.kts`):
 
@@ -342,7 +347,7 @@ Gradle properties and tasks the app module adds (`android/app/build.gradle.kts`)
 
 | Task | Does |
 |---|---|
-| `syncGthAssets` | The repo's `games/*/game.toml` and `cores.lock` into the APK's assets |
+| `syncGthAssets` | The repo's `games/*/game.toml`, `cores.lock` and `LICENSE` into the APK's assets |
 | `cargoNdk`, `nativeLibs` | `libgth_android.so` for arm64 with cargo-ndk, at API level 26 like the cores; skipped when no file under `crates/`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` changed. Fails unless cargo-ndk is the pinned release (`cargoNdkVersion`, 4.1.2) |
 | `checkCores`, `bundleCores` | With `-Pgth.coresDir`: refuses the directory unless it holds exactly the builds `cores.lock` pins for `aarch64-linux-android`, then packages them. Without it, the APK has no cores |
 
@@ -394,7 +399,12 @@ extracts them, and `Storage.linkCores` links them to where the Rust side looks
 
 A bundled APK contains GPL-2.0 cores (mednafen_pce_fast, fceumm, ALE) and non-commercial
 ones (FBNeo, Genesis Plus GX): it is built on the user's Mac for the user's phone and never
-distributed. The About screen shows the notices and source links (`TODO(B3)`).
+distributed. The About screen shows the notices and source links all the same. The notices
+in `android/app/src/main/assets/licences/` are verbatim copies of each core's licence file at
+its pinned commit (GPL-2.0 for mednafen_pce_fast, fceumm and ALE; FBNeo's
+`src/license.txt`; Genesis Plus GX's `LICENSE.txt`), and `Licences.byCore` maps each core to
+one. Adding a core to `cores.lock` fails `LicencesTest` until it has a notice; bumping a pin
+means checking the licence file didn't change at the new commit.
 
 A recording keeps `[core.lock]` only when the loaded core is the build `cores.lock` pins
 for `aarch64-linux-android` (`core_pinned` in the game list).

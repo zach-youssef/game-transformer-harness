@@ -4,7 +4,7 @@
 //   (libgth_android.so) and, with -Pgth.testCore=true, gth-testcore as the core
 //   libgth_testcore_libretro.so, for the first device check. Skipped with -Pgth.native=skip,
 //   for a job that only compiles Kotlin.
-// - `syncGthAssets`: copies the repo's games/*/game.toml and cores.lock into the APK's assets,
+// - `syncGthAssets`: copies the repo's games/*/game.toml, cores.lock and LICENSE into the APK's assets,
 //   so the app and the Mac never disagree about a game config by hand.
 // - `bundleCores`: with -Pgth.coresDir=DIR, packages the core builds cores.lock pins for
 //   aarch64-linux-android as lib<name>_libretro.so, and refuses a directory that lacks one,
@@ -115,10 +115,11 @@ dependencies {
 }
 
 val syncGthAssets by tasks.registering(Sync::class) {
-    description = "Copies games/*/game.toml and cores.lock from the repo into the APK's assets."
+    description = "Copies games/*/game.toml, cores.lock and LICENSE from the repo into the APK's assets."
     from(repoRoot) {
         include("games/*/game.toml")
         include("cores.lock")
+        include("LICENSE") // the harness's own, shown by About
     }
     into(generated.map { it.dir("assets") })
 }
