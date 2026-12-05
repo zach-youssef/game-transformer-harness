@@ -319,12 +319,11 @@ CI or a worker (docs/roms.md).
   `aarch64-linux-android`, builds `libgth_android.so` and checks it is an arm64 ELF that
   exports the JNI functions. Job `android-app` builds the Kotlin app with Gradle
   (`assembleDebug`, lint, JVM unit tests) **without cores and without the native library**
-  (`-Pgth.native=skip`), and uploads nothing: the APK is never an artifact.
-- **On the Mac**: a core-bundled APK is built locally (`TODO(B3)`: the exact steps, the SDK
-  and NDK it needs and their sizes, the signing key, and installing over adb):
-  `./gradlew assembleDebug -Pgth.coresDir=<dir of android core builds>` from `android/`.
-  Keep Gradle under the Mac's 6 GB cap (`gradle.properties` sets the daemon's heap) and
-  don't run it beside another heavy build.
+  (`-Pgth.native=skip`), signed with a throwaway key it makes on the runner; it then checks
+  that the APK holds no `.so` at all and is signed with that key, and that `bundleCores`
+  refuses a core `cores.lock` doesn't pin and packages a pinned one (a throwaway lock
+  pinning a dummy file). It uploads nothing: the APK is never an artifact.
+- **On the Mac**: the core-bundled APK is built and installed locally, below.
 - **Checking the Android-only Rust without an NDK**: `rustup target add
   aarch64-linux-android`, then
   `ZSTD_SYS_USE_PKG_CONFIG=1 PKG_CONFIG_ALLOW_CROSS=1 cargo clippy --target aarch64-linux-android -p gth-android -- -D warnings`
@@ -332,27 +331,96 @@ CI or a worker (docs/roms.md).
   the pkg-config variables only stop `zstd-sys` from compiling C for a target the Mac has no
   compiler for. Give it its own `CARGO_TARGET_DIR`.
 
-Gradle tasks the app module adds (`android/app/build.gradle.kts`): `syncGthAssets` (the
-repo's `games/*/game.toml` and `cores.lock` into the APK's assets), `cargoNdk`
-(`libgth_android.so` for arm64), `bundleCores` (with `-Pgth.coresDir`).
+Gradle properties and tasks the app module adds (`android/app/build.gradle.kts`):
+
+| Property | Does |
+|---|---|
+| `-Pgth.debugKeystore=PATH` | Signs with this key ("Signing"). Required unless `-Pgth.native=skip` |
+| `-Pgth.native=skip` | No Rust: compiles the Kotlin only (CI) |
+| `-Pgth.testCore=true` | Also builds `gth-testcore` and bundles it as the core `gth_testcore` (the first device check) |
+| `-Pgth.coresDir=DIR` | Bundles the cores ("Cores and licences") |
+
+| Task | Does |
+|---|---|
+| `syncGthAssets` | The repo's `games/*/game.toml` and `cores.lock` into the APK's assets |
+| `cargoNdk`, `nativeLibs` | `libgth_android.so` for arm64 with cargo-ndk, at API level 26 like the cores; skipped when no file under `crates/`, `Cargo.toml`, `Cargo.lock` or `rust-toolchain.toml` changed. Fails unless cargo-ndk is the pinned release (`cargoNdkVersion`, 4.1.2) |
+| `checkCores`, `bundleCores` | With `-Pgth.coresDir`: refuses the directory unless it holds exactly the builds `cores.lock` pins for `aarch64-linux-android`, then packages them. Without it, the APK has no cores |
+
+### Building on the Mac
+
+*Not yet run: the SDK and NDK are over 1 GB together, and their first download waits for
+the user's go-ahead. Record what differs here after the first build.*
+
+What it needs, once (sizes are approximate, on disk):
+
+| What | Size | Install |
+|---|---|---|
+| JDK 21 | 0.3 GB | `brew install openjdk@21`; `export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"` |
+| Android command-line tools | 0.2 GB | `brew install --cask android-commandlinetools`; `export ANDROID_HOME="$(brew --prefix)/share/android-commandlinetools"` |
+| Platform, build tools, adb | 0.3 GB | `sdkmanager --licenses`, then `sdkmanager "platform-tools" "platforms;android-36"` (AGP fetches its build tools itself) |
+| NDK r27d, the version CI and the cores use | 2 GB | `sdkmanager "ndk;27.3.13750724"`; `export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"` |
+| Rust's android target | 0.1 GB | `rustup target add aarch64-linux-android` |
+| cargo-ndk | small | `cargo install cargo-ndk --version 4.1.2 --locked` |
+| Gradle and its caches | 1 GB | the wrapper downloads it on the first `./gradlew` (`~/.gradle`) |
+
+Then, from `android/`, with the phone on USB and USB debugging on:
+
+```sh
+./gradlew assembleDebug -Pgth.debugKeystore="$HOME/.config/gth/android-debug.keystore" \
+    -Pgth.coresDir=<dir of android core builds>      # or -Pgth.testCore=true, or both
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Put `gth.debugKeystore=/Users/<you>/.config/gth/android-debug.keystore` in
+`~/.gradle/gradle.properties` to leave it off the command line: an absolute path, since
+Gradle doesn't expand `~` or `$HOME` there. `adb install -r` updates the app in place and keeps its files (recordings, resume
+states, settings); a key mismatch makes it fail instead, and the fix is never an uninstall
+while recordings wait for upload. Keep Gradle under the Mac's 6 GB cap
+(`gradle.properties` sets the daemon's heap) and don't run it beside another heavy build.
 
 ### Cores and licences
 
 *Owner: B3 (the build and the notices), B1 (publishing the android core builds).*
 
-No core binary is in git or in any CI artifact. `bundleCores` packages the android core
-builds from a local directory as `lib<core>_libretro.so`; the installer extracts them, and
-`Storage.linkCores` links them to where the Rust side looks (`data/cores/`). A bundled APK
-contains GPL-2.0 cores (mednafen_pce_fast, fceumm, ALE) and non-commercial ones (FBNeo,
-Genesis Plus GX): it is built on the user's Mac for the user's phone and never distributed.
-The About screen shows the notices and source links (`TODO(B3)`).
+No core binary is in git or in any CI artifact. `-Pgth.coresDir=DIR` names a directory of
+the android core builds, named as the release assets
+(`<name>_libretro.aarch64-linux-android.so`, docs/cores.md) or as in a data directory
+(`<name>_libretro.so`). `checkCores` refuses it unless it holds exactly one file for each
+core `cores.lock` pins for `aarch64-linux-android`, each with the pinned SHA-256, and
+nothing else; `bundleCores` then packages them as `lib<name>_libretro.so`. The installer
+extracts them, and `Storage.linkCores` links them to where the Rust side looks
+(`data/cores/`). The test core (`-Pgth.testCore=true`) is built from this repo and is not in
+`cores.lock`; a recording made with it is unpinned (`core_pinned`), as on the desktop.
+
+A bundled APK contains GPL-2.0 cores (mednafen_pce_fast, fceumm, ALE) and non-commercial
+ones (FBNeo, Genesis Plus GX): it is built on the user's Mac for the user's phone and never
+distributed. The About screen shows the notices and source links (`TODO(B3)`).
 
 A recording keeps `[core.lock]` only when the loaded core is the build `cores.lock` pins
 for `aarch64-linux-android` (`core_pinned` in the game list).
 
 ### Signing
 
-*Owner: B3.* `TODO(B3)`: a stable debug key so installs update in place.
+*Owner: B3.* Every build that can go on the phone is signed with one stable key,
+`-Pgth.debugKeystore=PATH`, so each install updates the app in place: a build signed with
+another key can only be installed after an uninstall, which deletes the recordings still
+waiting for upload. The build refuses to start without it (unless `-Pgth.native=skip`),
+rather than fall back to the key Android's tools make in `~/.android`, which is made anew,
+silently, whenever it is missing (a new Mac, a cleared home directory).
+
+It is a debug key in the standard format (alias `androiddebugkey`, passwords `android`):
+the file is what matters, not a secret, since the APK never leaves the Mac and the phone.
+Make it once and back it up beside the Mac's other keys:
+
+```sh
+mkdir -p ~/.config/gth
+keytool -genkeypair -keystore ~/.config/gth/android-debug.keystore \
+    -storepass android -keypass android -alias androiddebugkey \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=gth debug"
+```
+
+CI signs with a throwaway key of the same format made on the runner, and needs no secret:
+its APK is discarded.
 
 ## Upload
 

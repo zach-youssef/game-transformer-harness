@@ -198,9 +198,78 @@ jobs:
       # distributionSha256Sum in gradle-wrapper.properties.)
       - uses: gradle/actions/wrapper-validation@v6
 
+      # A throwaway key in the debug key's format, so the build signs the way the Mac's
+      # does (-Pgth.debugKeystore; docs/android.md, "Signing"). It never leaves the runner,
+      # and neither does the APK.
+      - name: Make a throwaway signing key
+        run: |
+          "$JAVA_HOME_21_X64/bin/keytool" -genkeypair -keystore "$RUNNER_TEMP/ci.keystore" \
+            -storepass android -keypass android -alias androiddebugkey -keyalg RSA \
+            -keysize 2048 -validity 1 -dname "CN=gth CI" -noprompt
+
       # The runner's own JDK 21 and Android SDK (ANDROID_HOME); Gradle itself comes from the
       # committed wrapper.
       - name: Gradle build, lint and unit tests
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
-          ./gradlew --no-daemon -Pgth.native=skip assembleDebug lintDebug testDebugUnitTest
+          ./gradlew --no-daemon -Pgth.native=skip -Pgth.debugKeystore="$RUNNER_TEMP/ci.keystore" \
+            assembleDebug lintDebug testDebugUnitTest
+
+      # The APK holds no native code at all (no cores: plan decision D4), and is signed with
+      # the key given, which is what keeps a phone's installs updating in place.
+      - name: Check the APK
+        run: |
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk.txt"
+          if grep '\.so$' "$RUNNER_TEMP/apk.txt"; then
+            echo "the APK holds native libraries; CI builds it without any" >&2
+            exit 1
+          fi
+          grep -qx 'assets/cores.lock' "$RUNNER_TEMP/apk.txt"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V |
+            tail -n 1)
+          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
+          # apksigner 37 prints "V2 Signer: certificate DN: ..." (no v1 signature at minSdk 26);
+          # older ones "Signer #1 certificate DN: ...".
+          grep -qE '^(Signer #1|V[0-9.]+ Signer):? certificate DN: CN=gth CI$' \
+            "$RUNNER_TEMP/certs.txt" || {
+            echo "the APK isn't signed with the key given by -Pgth.debugKeystore:" >&2
+            cat "$RUNNER_TEMP/certs.txt" >&2
+            exit 1
+          }
+
+      # bundleCores packages only the builds cores.lock pins: a stray file is refused.
+      - name: Check that an unpinned core is refused
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          mkdir "$RUNNER_TEMP/cores"
+          echo "not a core" > "$RUNNER_TEMP/cores/fceumm_libretro.aarch64-linux-android.so"
+          if ./gradlew --no-daemon -Pgth.native=skip -Pgth.coresDir="$RUNNER_TEMP/cores" \
+              bundleCores > "$RUNNER_TEMP/refused.txt" 2>&1; then
+            echo "bundleCores packaged a core cores.lock doesn't pin" >&2
+            exit 1
+          fi
+          grep -q 'fceumm_libretro.aarch64-linux-android.so: ' "$RUNNER_TEMP/refused.txt" || {
+            cat "$RUNNER_TEMP/refused.txt" >&2
+            exit 1
+          }
+
+      # And packages a pinned one under the name Storage.linkCores looks for. No android
+      # build is pinned yet (B1), so a throwaway lock pins a dummy file; the runner's
+      # checkout is discarded, and the real lock is put back for any later step.
+      - name: Check that a pinned core is packaged
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          rm -rf "$RUNNER_TEMP/cores" && mkdir "$RUNNER_TEMP/cores"
+          core="$RUNNER_TEMP/cores/fceumm_libretro.aarch64-linux-android.so"
+          echo "a dummy core" > "$core"
+          printf '[cores.fceumm.artifacts]\n"aarch64-linux-android" = "%s"\n' \
+            "$(sha256sum "$core" | cut -d' ' -f1)" > ../cores.lock
+          trap 'git checkout -- ../cores.lock' EXIT
+          ./gradlew --no-daemon -Pgth.native=skip -Pgth.coresDir="$RUNNER_TEMP/cores" bundleCores
+          find app/build/generated/gth/jniLibs-cores/arm64-v8a -mindepth 1 -printf '%f\n' \
+            > "$RUNNER_TEMP/bundled.txt"
+          [ "$(cat "$RUNNER_TEMP/bundled.txt")" = libfceumm_libretro.so ] || {
+            cat "$RUNNER_TEMP/bundled.txt" >&2
+            exit 1
+          }

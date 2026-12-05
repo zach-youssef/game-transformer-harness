@@ -55,8 +55,10 @@ cargo check -p gth-play --no-default-features   # without its desktop feature (d
 - CI's `android` job builds and lints `gth-android` for `aarch64-linux-android` with the
   pinned NDK (`.github/actions/android-ndk`), and `android-app` builds the Kotlin app in
   `android/` with its committed Gradle wrapper (docs/android.md, "Building", which also has
-  the command that checks the Android-only Rust on a Mac without an NDK). Neither uploads an
-  APK. Gradle and its plugin and library versions follow the two-week rule too.
+  the command that checks the Android-only Rust on a Mac without an NDK, and the local
+  build). Neither uploads an APK. Gradle and its plugin and library versions, and cargo-ndk
+  (pinned in `android/app/build.gradle.kts`), follow the two-week rule too. Worker shells
+  can't reach Gradle's or Maven's repositories, so a Gradle change is first compiled by CI.
 - The `android` job also lints `gth-play` (without its desktop feature), `gth-core` and
   `gth-record` for the target, through plain `CC`, `AR` and linker variables pointing at the
   NDK's clang (no cargo-ndk), and builds the headless tools for a phone: `gth-verify`
