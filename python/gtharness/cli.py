@@ -7,7 +7,8 @@ under an evaluation protocol (docs/evaluation.md, "Running an evaluation"); ``gt
 reference-scores``: human reference scores (docs/evaluation.md, "Human reference"); ``gth
 import-dqn-replay`` and ``gth import-rlu``: DQN-Replay and RL Unplugged slices as shards
 (docs/recording-format.md, "Imported datasets"); ``gth dump``: a frame's video memory in ppu's
-dump formats (docs/dump.md)."""
+dump formats (docs/dump.md); ``gth receive``: the receiver for the Android app's uploads
+(docs/upload.md)."""
 
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from gtharness import (
     dump,
     evaluate,
     ramsearch,
+    receive,
     reference,
     shards,
 )
@@ -122,6 +124,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     dump.add_parser(commands)
     dqn_replay.add_parser(commands)
     rl_unplugged.add_parser(commands)
+    receive.add_parser(commands)
     _add_cores_parser(commands)
     args = parser.parse_args(argv)
     if args.command == "ram-search":
@@ -142,6 +145,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return dqn_replay.main(args)
     if args.command == "import-rlu":
         return rl_unplugged.main(args)
+    if args.command == "receive":
+        return receive.main(args)
     if args.command == "cores":
         return _cores_main(args)
 

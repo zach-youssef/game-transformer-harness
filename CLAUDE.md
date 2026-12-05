@@ -24,6 +24,9 @@ Headless libretro cores behind a Python gymnasium environment, with all per-fram
   rewards and returns-to-go from RAM (numpy). Read before touching `python/gtharness/train/`.
 - [docs/human-play.md](docs/human-play.md): `gth-play`, the human-play recorder (window,
   audio, gamepads, bindings, latency). Read before touching `crates/gth-play`.
+- [docs/upload.md](docs/upload.md): the phone-to-Mac upload protocol and `gth receive`
+  (pairing, requests, statuses, refusals). Read before touching `receive.py` or the app's
+  `upload/` package.
 - [docs/roms.md](docs/roms.md): before touching ROMs, BIOS or cores, or tests that use them.
 - [docs/cores.md](docs/cores.md): the pinned core builds (`cores.lock`, `gth cores`, the cores
   workflow) and how to bump a pin.
