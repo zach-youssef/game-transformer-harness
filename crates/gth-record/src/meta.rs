@@ -18,6 +18,10 @@ pub const FORMAT_VERSION: u32 = 2;
 /// The oldest recording format version this build reads.
 pub const OLDEST_FORMAT_VERSION: u32 = 1;
 
+/// The most frames `meta.toml` may claim (about 77 hours at 60 fps): readers size what they
+/// decompress from it, and it can come from anyone.
+const MAX_FRAMES: u64 = 1 << 24;
+
 /// The parsed `meta.toml` (docs/recording-format.md, "meta.toml").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -186,7 +190,8 @@ struct VersionOnly {
 
 impl Meta {
     /// Parses `meta.toml`, checking the format version first, so a recording from another
-    /// version is refused by its version rather than by a field this build doesn't know.
+    /// version is refused by its version rather than by a field this build doesn't know. Also
+    /// refuses more than 2^24 `frames`.
     pub fn parse(text: &str, path: &Path) -> Result<Meta> {
         let error = |e: toml::de::Error| format_error(path, e.to_string());
         // `VersionOnly` ignores the other fields.
@@ -200,7 +205,14 @@ impl Meta {
                 ),
             ));
         }
-        toml::from_str(text).map_err(error)
+        let meta: Meta = toml::from_str(text).map_err(error)?;
+        if meta.frames > MAX_FRAMES {
+            return Err(format_error(
+                path,
+                format!("{} frames; the most is {MAX_FRAMES}", meta.frames),
+            ));
+        }
+        Ok(meta)
     }
 
     pub fn to_toml(&self) -> String {

@@ -17,6 +17,25 @@ const INPUT_SIZE: usize = 3;
 /// Flags bit 0: this frame ends an agent step.
 const STEP_END: u8 = 1;
 
+/// The uncompressed size of `inputs.bin` for `frames` frames.
+pub(crate) fn inputs_len(frames: u64) -> u64 {
+    frames
+        .saturating_mul(INPUT_SIZE as u64)
+        .saturating_add(INPUTS_MAGIC.len() as u64)
+}
+
+/// The size of one record of `checks.bin` for a game with `vars` RAM variables.
+fn check_size(vars: usize) -> usize {
+    24 + 9 * vars
+}
+
+/// The uncompressed size of `checks.bin` for `checks` checks of `vars` RAM variables.
+pub(crate) fn checks_len(checks: u64, vars: usize) -> u64 {
+    checks
+        .saturating_mul(check_size(vars) as u64)
+        .saturating_add(CHECKS_MAGIC.len() as u64 + 4)
+}
+
 /// One emulated frame of `inputs.bin`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Input {
@@ -142,7 +161,7 @@ impl Check {
         if u32::from_le_bytes(*count) as usize != vars {
             return Err(bad("has another number of RAM variables than game.toml"));
         }
-        let size = 24 + 9 * vars;
+        let size = check_size(vars);
         if body.len() % size != 0 {
             return Err(bad("ends in a partial check"));
         }
@@ -192,6 +211,7 @@ mod tests {
         ];
         let mut data = INPUTS_MAGIC.to_vec();
         inputs.iter().for_each(|i| data.extend(i.encode()));
+        assert_eq!(data.len() as u64, inputs_len(2));
         let path = Path::new("r.gthrec");
         assert_eq!(Input::decode_all(&data, path).unwrap(), inputs);
         data[INPUTS_MAGIC.len() + 2] = 0x80;
@@ -219,6 +239,7 @@ mod tests {
         ];
         let mut data = Check::header(2);
         checks.iter().for_each(|c| c.encode(&mut data));
+        assert_eq!(data.len() as u64, checks_len(2, 2));
         let path = Path::new("r.gthrec");
         assert_eq!(Check::decode_all(&data, 2, path).unwrap(), checks);
         assert!(Check::decode_all(&data, 1, path).is_err());

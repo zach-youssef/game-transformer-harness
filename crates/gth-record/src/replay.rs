@@ -1,12 +1,14 @@
 //! [`Recording`] (a recording read and validated) and [`Replayer`] (re-runs it on a core).
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use gth_config::GameConfig;
 use gth_core::Core;
 
-use crate::format::{Check, Input};
+use crate::format::{Check, Input, checks_len, inputs_len};
 use crate::meta::Meta;
 use crate::{Error, Result, content_identity, format_error, io_error, sha1_hex};
 
@@ -38,9 +40,77 @@ fn migrate_game_toml(version: u32, text: String) -> String {
     }
 }
 
-fn decompress(path: &Path) -> Result<Vec<u8>> {
-    zstd::decode_all(read(path)?.as_slice())
-        .map_err(|error| format_error(path, format!("cannot decompress: {error}")))
+/// The most `start.state` may decompress to, whatever `meta.toml` says: far above any pinned
+/// core's savestate (docs/recording-format.md, "Size limits").
+const MAX_STATE_BYTES: u64 = 64 << 20;
+
+/// The most `inputs.bin` or `checks.bin` may decompress to, whatever `meta.toml` says.
+const MAX_LOG_BYTES: u64 = 256 << 20;
+
+/// The largest window a file's zstd header may ask the decoder to allocate (8 MiB, above
+/// the recorder's level).
+const MAX_WINDOW_LOG: u32 = 23;
+
+/// Notes whether reading the compressed file itself failed, which is an I/O error rather
+/// than a bad recording.
+struct Source {
+    file: File,
+    failed: bool,
+}
+
+impl Read for Source {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.file.read(buf).inspect_err(|error| {
+            self.failed |= error.kind() != std::io::ErrorKind::Interrupted;
+        })
+    }
+}
+
+/// Decompresses the file at `path`, failing with [`Error::Format`] once it expands past
+/// `limit` bytes, so a small crafted file can't exhaust memory.
+fn decompress(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let mut source = Source {
+        file: File::open(path).map_err(io_error(path))?,
+        failed: false,
+    };
+    let bad = |reason: String| format_error(path, format!("cannot decompress: {reason}"));
+    // All at once, one byte over to see an excess: growing would reach twice the limit.
+    let mut data = Vec::new();
+    let capacity = usize::try_from(limit + 1).map_err(|_| bad("too large".into()))?;
+    data.try_reserve_exact(capacity)
+        .map_err(|error| bad(error.to_string()))?;
+    let read = zstd::Decoder::new(&mut source).and_then(|mut decoder| {
+        decoder.window_log_max(MAX_WINDOW_LOG)?;
+        decoder.take(limit + 1).read_to_end(&mut data)
+    });
+    if let Err(error) = read {
+        return Err(if source.failed {
+            io_error(path)(error)
+        } else {
+            bad(error.to_string())
+        });
+    }
+    if data.len() as u64 > limit {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format_error(
+            path,
+            format!("{name} expands past its limit of {limit} bytes"),
+        ));
+    }
+    Ok(data)
+}
+
+/// [`decompress`] for `inputs.bin` and `checks.bin`, whose exact size `len` follows from
+/// `meta.toml`: one above the ceiling is refused without decompressing anything.
+fn decompress_log(path: &Path, len: u64) -> Result<Vec<u8>> {
+    if len > MAX_LOG_BYTES {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format_error(
+            path,
+            format!("{name} would be {len} bytes; the most is {MAX_LOG_BYTES}"),
+        ));
+    }
+    decompress(path, len)
 }
 
 impl Recording {
@@ -68,7 +138,10 @@ impl Recording {
             &dir.join("game.toml").display().to_string(),
         )?;
 
-        let start_state = decompress(&dir.join("start.state"))?;
+        let start_state = decompress(
+            &dir.join("start.state"),
+            meta.start.size.min(MAX_STATE_BYTES),
+        )?;
         if start_state.len() as u64 != meta.start.size || sha1_hex(&start_state) != meta.start.sha1
         {
             return Err(bad(
@@ -76,7 +149,8 @@ impl Recording {
             ));
         }
 
-        let inputs = Input::decode_all(&decompress(&dir.join("inputs.bin"))?, dir)?;
+        let data = decompress_log(&dir.join("inputs.bin"), inputs_len(meta.frames))?;
+        let inputs = Input::decode_all(&data, dir)?;
         let steps = inputs.iter().filter(|input| input.step_end).count() as u64;
         if inputs.len() as u64 != meta.frames || steps != meta.steps {
             return Err(bad(format!(
@@ -90,11 +164,13 @@ impl Recording {
             return Err(bad("inputs.bin ends inside a step".into()));
         }
 
-        let checks = Check::decode_all(&decompress(&dir.join("checks.bin"))?, game.ram.len(), dir)?;
         if meta.checks_every == 0 {
             return Err(bad("checks_every is 0".into()));
         }
         let every = u64::from(meta.checks_every);
+        let len = checks_len(meta.frames.div_ceil(every), game.ram.len());
+        let data = decompress_log(&dir.join("checks.bin"), len)?;
+        let checks = Check::decode_all(&data, game.ram.len(), dir)?;
         // Check i follows frame (i + 1) * every, and a last one the last frame.
         let expected = (1..=meta.frames.div_ceil(every)).map(|i| (i * every).min(meta.frames));
         if !checks.iter().map(|check| check.frame).eq(expected) {
@@ -406,5 +482,65 @@ impl Replayer {
             }),
             None => Ok(()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file of this test process, removed on drop.
+    struct TempFile(std::path::PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, data: &[u8]) -> TempFile {
+            let name = format!("gth-record-{name}-{}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, data).unwrap();
+            TempFile(path)
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_file_may_reach_its_limit_but_not_pass_it() {
+        let data = zstd::encode_all(&[7u8; 100][..], 3).unwrap();
+        let file = TempFile::new("limit", &data);
+        assert_eq!(decompress(&file.0, 100).unwrap(), [7u8; 100]);
+        let error = decompress(&file.0, 99).unwrap_err().to_string();
+        assert!(error.contains("past its limit of 99 bytes"), "{error}");
+    }
+
+    #[test]
+    fn a_log_above_the_ceiling_is_refused() {
+        let data = zstd::encode_all(&[7u8; 100][..], 3).unwrap();
+        let file = TempFile::new("ceiling", &data);
+        assert!(decompress_log(&file.0, MAX_LOG_BYTES).is_ok());
+        let error = decompress_log(&file.0, MAX_LOG_BYTES + 1)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("the most is 268435456"), "{error}");
+    }
+
+    #[test]
+    fn a_window_above_the_cap_is_refused() {
+        let mut encoder = zstd::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.window_log(MAX_WINDOW_LOG + 1).unwrap();
+        std::io::Write::write_all(&mut encoder, &[7u8; 100]).unwrap();
+        let file = TempFile::new("window", &encoder.finish().unwrap());
+        let error = decompress(&file.0, 100).unwrap_err();
+        assert!(matches!(error, crate::Error::Format { .. }), "{error}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_an_io_error() {
+        // A directory opens on Unix and fails at the first read; Windows refuses to open it.
+        let error = decompress(&std::env::temp_dir(), 100).unwrap_err();
+        assert!(matches!(error, crate::Error::Io { .. }), "{error}");
     }
 }

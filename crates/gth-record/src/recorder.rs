@@ -18,6 +18,7 @@ use crate::{Error, Result, content_identity, io_error, sha1_hex};
 
 /// zstd level for every file: small enough output for tiny inputs, fast enough to compress a
 /// megabyte start state at each episode start (docs/recording-format.md, "Compression").
+/// `Recording::open` caps the zstd window at 2^23; levels above 19 exceed it.
 pub(crate) const ZSTD_LEVEL: i32 = 9;
 
 /// What the caller states about a recording, kept in `meta.toml`. Every field is required, so

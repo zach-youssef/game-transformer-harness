@@ -24,6 +24,29 @@ Integers are little-endian. Every file is checked when a recording is opened: `g
 and `start.state` against their SHA-1s in `meta.toml`, the frame and step counts of
 `inputs.bin`, and the frames of the checks.
 
+### Size limits
+
+A recording can come from anyone, so `Recording::open` bounds what it decompresses and
+refuses a file that expands further (`Error::Format`):
+
+| File | Most it may decompress to |
+|---|---|
+| `start.state` | `[start]`'s `size`, and never more than 64 MiB. |
+| `inputs.bin` | Its size for `frames` frames (8 + 3 per frame), and never more than 256 MiB. |
+| `checks.bin` | Its size for the checks `frames` and `checks_every` give (12 bytes, plus 24 and 9 per RAM variable per check), and never more than 256 MiB. |
+
+`meta.toml` may claim at most 2^24 (16,777,216) `frames`, about 77 hours at 60 fps.
+An `inputs.bin` or `checks.bin` whose size would pass 256 MiB is refused without being
+decompressed, and no file's zstd window may exceed 8 MiB. The
+256 MiB ceiling can bind first for `checks.bin`: with a small `checks_every` and several RAM
+variables, a very long recording passes it and is refused. The recorder enforces none of
+these limits.
+
+For scale, the largest start states measured on the pinned cores are 1,036,288 bytes
+(Genesis Plus GX: Lightening Force, Thunder Force III, Truxton), 298,894 bytes on FBNeo
+(Gunbird) and 248,421 bytes on its IGS PGM games (`ket`, `ddp3`, `ddpdojblk`). A core with
+states over 64 MiB would need the cap raised.
+
 ### meta.toml
 
 | Field | Meaning |
@@ -36,7 +59,7 @@ and `start.state` against their SHA-1s in `meta.toml`, the frame and step counts
 | `license` | The license the recording is shared under. The user's own play is shareable non-commercially (D8), e.g. `CC-BY-NC-4.0`. |
 | `created_unix` | Seconds since the Unix epoch when recording started. |
 | `fps` | The core's frame rate (`retro_get_system_av_info`). |
-| `frames`, `steps` | Emulated frames and agent steps in `inputs.bin`. |
+| `frames`, `steps` | Emulated frames and agent steps in `inputs.bin`; at most 2^24 frames ("Size limits"). |
 | `checks_every` | Frames between two checks. |
 | `[core]` | `name` (game.toml's `core`), `library_name` and `library_version` (`retro_get_system_info`; a replay refuses a core that reports others), and `lock`, the core's entry from the lock the recorder passes to `start_recording` (any lock a direct caller chooses; `RetroEnv` passes the checkout's lock and `gth-play` its `--lock` only when the core file is the build it pins, by SHA-256, docs/cores.md), absent without one (kept as a plain table that replays don't read, so it survives changes to the lock's schema). |
 | `[content]` | `file` and `sha1` of what identifies the content the core loaded: the content file, or for a clone `in_parent` (docs/games.md), whose path doesn't exist, the parent archive holding it. A replay refuses content with another SHA-1, no content when the recording has some, and content when it has none. Absent when the core loaded none. Not checked: an `in_parent` clone's own files (the archive's SHA-1 covers them, with every other set in it), the other `parents`, and BIOS files, whose hashes are in the stored `game.toml` for the ROM audit (P2). |

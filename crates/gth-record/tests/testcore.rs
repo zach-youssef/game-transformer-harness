@@ -2,6 +2,7 @@
 //! `testcore` game, with random inputs.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -449,6 +450,82 @@ fn other_format_versions_and_inconsistent_files_are_refused() {
 
     std::fs::remove_file(path.join("meta.toml")).unwrap();
     assert!(open_error().contains("incomplete"));
+}
+
+#[test]
+fn files_that_expand_past_their_limits_are_refused() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    let (path, _) = record(&dir.0, 100, 60, &mut Rng(4));
+    let meta_path = path.join("meta.toml");
+    let meta = std::fs::read_to_string(&meta_path).unwrap();
+    let open_error = || Recording::open(&path).unwrap_err().to_string();
+    // `len` zero bytes, a few KB compressed.
+    let bomb = |len: u64| {
+        let mut encoder = zstd::Encoder::new(Vec::new(), 3).unwrap();
+        std::io::copy(&mut std::io::repeat(0).take(len), &mut encoder).unwrap();
+        let data = encoder.finish().unwrap();
+        assert!(data.len() < 16 << 10, "{}", data.len());
+        data
+    };
+    let refused = |name: &str, len: u64, limit: u64| {
+        let file = path.join(name);
+        let original = std::fs::read(&file).unwrap();
+        std::fs::write(&file, bomb(len)).unwrap();
+        let error = open_error();
+        let expected = format!("{name} expands past its limit of {limit} bytes");
+        assert!(error.contains(&expected), "{error}");
+        std::fs::write(&file, original).unwrap();
+    };
+
+    let recording = Recording::open(&path).unwrap();
+    let state = recording.start_state.len() as u64;
+    let vars = recording.game.ram.len() as u64;
+    refused("start.state", 8 << 20, state);
+    refused("inputs.bin", 8 << 20, 8 + 3 * 100);
+    refused("checks.bin", 8 << 20, 12 + 2 * (24 + 9 * vars));
+
+    // A lying start size is capped at 64 MiB.
+    let size = format!("size = {state}");
+    assert!(meta.contains(&size));
+    std::fs::write(&meta_path, meta.replacen(&size, "size = 1099511627776", 1)).unwrap();
+    refused("start.state", (64 << 20) + 1, 64 << 20);
+
+    // The largest frame count allowed still bounds inputs.bin; a larger one is refused.
+    let frames = |n: u64| {
+        assert!(meta.contains("frames = 100"));
+        let text = meta.replacen("frames = 100", &format!("frames = {n}"), 1);
+        std::fs::write(&meta_path, text).unwrap();
+    };
+    frames(1 << 24);
+    refused("inputs.bin", 64 << 20, 8 + 3 * (1 << 24));
+    for n in [(1 << 24) + 1, i64::MAX as u64] {
+        frames(n);
+        let error = open_error();
+        assert!(error.contains("the most is 16777216"), "{error}");
+    }
+    std::fs::write(&meta_path, &meta).unwrap();
+    Recording::open(&path).unwrap();
+
+    // checks.bin's size past the ceiling, behind a real inputs.bin of 2^24 frames: one step,
+    // ending on the last.
+    frames(1 << 24);
+    let text = std::fs::read_to_string(&meta_path).unwrap();
+    let steps = format!("steps = {}", recording.meta.steps);
+    assert!(text.contains(&steps) && text.contains("checks_every = 60"));
+    let text =
+        text.replacen(&steps, "steps = 1", 1)
+            .replacen("checks_every = 60", "checks_every = 1", 1);
+    std::fs::write(&meta_path, text).unwrap();
+    let mut inputs = vec![0; 8 + 3 * (1 << 24)];
+    inputs[..8].copy_from_slice(b"GTHINPUT");
+    *inputs.last_mut().unwrap() = 1;
+    let inputs = zstd::encode_all(inputs.as_slice(), 3).unwrap();
+    std::fs::write(path.join("inputs.bin"), inputs).unwrap();
+    let len = 12 + (1u64 << 24) * (24 + 9 * vars);
+    let error = open_error();
+    let expected = format!("checks.bin would be {len} bytes; the most is 268435456");
+    assert!(error.contains(&expected), "{error}");
 }
 
 #[test]
