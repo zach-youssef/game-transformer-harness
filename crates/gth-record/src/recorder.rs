@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gth_config::{CoreLock, GameConfig, RamVar};
 use gth_core::{Core, Rng};
 
-use crate::format::{Check, INPUTS_MAGIC, Input};
+use crate::format::{Check, INPUTS_MAGIC, Input, MAX_STATE_BYTES, over_limit};
 use crate::meta::{
     BranchMeta, ContentMeta, CoreMeta, FORMAT_VERSION, Meta, RecorderKind, RewindMeta, StartMeta,
 };
@@ -52,6 +52,13 @@ type Encoder = zstd::Encoder<'static, BufWriter<File>>;
 /// Any error in [`run`](Self::run) or [`rewind`](Self::rewind) is terminal: the core may
 /// have run a frame the recording doesn't hold, so later calls fail with [`Error::Failed`]
 /// and the directory stays incomplete.
+///
+/// A step that would take the recording past the size limits [`Recording::open`] enforces
+/// (docs/recording-format.md, "Size limits") is not such an error: it fails with
+/// [`Error::Mismatch`] before any of it runs, and [`finish`](Self::finish) still completes
+/// the recording as it was.
+///
+/// [`Recording::open`]: crate::Recording::open
 ///
 /// The inputs and checks are also kept in memory (3 bytes a frame, and a check every
 /// `checks_every` frames), for [`inputs`](Self::inputs) and to rewrite the files on a
@@ -127,6 +134,12 @@ impl Recorder {
             ));
         }
         let state = core.serialize()?;
+        if state.len() as u64 > MAX_STATE_BYTES {
+            return Err(mismatch(&format!(
+                "the start state is {} bytes; the most is {MAX_STATE_BYTES}",
+                state.len()
+            )));
+        }
         // The replay starts by loading this state, which clears the frame: a core that repeats
         // its frame (dupes) until the first check would otherwise hash the last frame drawn
         // before recording here and a black one there. Recording from the reloaded state also
@@ -302,6 +315,7 @@ impl Recorder {
     /// `frames == 0` runs and records nothing.
     pub fn run(&mut self, core: &mut Core, frames: u32, buttons: u16) -> Result<()> {
         self.check_not_failed()?;
+        self.check_room(frames)?;
         let result = self.record(core, frames, buttons, None);
         self.failed = result.is_err();
         result
@@ -319,6 +333,7 @@ impl Recorder {
         rng: &mut Rng,
     ) -> Result<()> {
         self.check_not_failed()?;
+        self.check_room(frames)?;
         let result = self.record(core, frames, buttons, Some((sticky_prob, rng)));
         self.failed = result.is_err();
         result
@@ -331,6 +346,21 @@ impl Recorder {
             });
         }
         Ok(())
+    }
+
+    /// Refuses a step of `frames` more frames that would leave a recording too big to open.
+    fn check_room(&self, frames: u32) -> Result<()> {
+        let total = self.meta.frames.saturating_add(u64::from(frames));
+        match over_limit(total, self.meta.checks_every, self.ram.len()) {
+            None => Ok(()),
+            Some(why) => Err(Error::Mismatch {
+                path: self.dir.clone(),
+                reason: format!(
+                    "the recording is full at {} frames; with {frames} more, {why}",
+                    self.meta.frames
+                ),
+            }),
+        }
     }
 
     fn record(
@@ -416,15 +446,21 @@ impl Recorder {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
 
-    #[test]
-    fn a_failed_write_leaves_the_recording_incomplete() {
+    /// One core per process: the tests that load one take turns.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
+    /// The test core, its game and a fresh directory for the test `name`.
+    fn setup(name: &str) -> (MutexGuard<'static, ()>, Core, GameConfig, PathBuf) {
+        let serial = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../games/testcore/game.toml");
         let game = GameConfig::load(&path).unwrap();
-        let dir = std::env::temp_dir().join(format!("gth-record-unit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("gth-record-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let mut core = Core::load(
+        let core = Core::load(
             gth_test_support::testcore_path(),
             None,
             &std::env::temp_dir(),
@@ -432,15 +468,25 @@ mod tests {
             game.settle_frames,
         )
         .unwrap();
-        let info = RecordingInfo {
+        (serial, core, game, dir)
+    }
+
+    fn info(checks_every: u32) -> RecordingInfo {
+        RecordingInfo {
             game_id: "testcore".into(),
             recorder: RecorderKind::Scripted,
             player: "unit test".into(),
             license: "CC0-1.0".into(),
             harness: BTreeMap::new(),
             core_lock: None,
-            checks_every: NonZeroU32::new(10).unwrap(),
-        };
+            checks_every: NonZeroU32::new(checks_every).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_recording_incomplete() {
+        let (_serial, mut core, game, dir) = setup("unit");
+        let info = info(10);
         let recording = dir.join("failed.gthrec");
         let mut recorder = Recorder::create(&recording, &mut core, &game, None, info).unwrap();
         recorder.run(&mut core, 5, 0).unwrap();
@@ -454,6 +500,34 @@ mod tests {
         assert!(!recording.join("meta.toml").exists());
         let error = crate::Recording::open(&recording).unwrap_err();
         assert!(error.to_string().contains("incomplete"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_step_past_the_frame_limit_is_refused_before_it_runs() {
+        let (_serial, mut core, game, dir) = setup("full");
+        let info = info(60);
+        let recording = dir.join("full.gthrec");
+        let mut recorder = Recorder::create(&recording, &mut core, &game, None, info).unwrap();
+        // As if all but 5 of the frames allowed had run.
+        recorder.meta.frames = crate::format::MAX_FRAMES - 5;
+        let state = core.serialize().unwrap();
+        let mut rng = Rng::new(1);
+        for error in [
+            recorder.run(&mut core, 6, 0).unwrap_err(),
+            recorder
+                .run_sticky(&mut core, 6, 0, 0.5, &mut rng)
+                .unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("recording is full"), "{error}");
+        }
+        assert_eq!(core.serialize().unwrap(), state);
+        assert!(recorder.inputs().is_empty());
+        // A step that fits still records.
+        recorder.run(&mut core, 5, 0).unwrap();
+        assert_eq!(recorder.frames(), crate::format::MAX_FRAMES);
+        assert!(recorder.run(&mut core, 1, 0).is_err());
+        drop(recorder);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

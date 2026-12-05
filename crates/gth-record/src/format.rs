@@ -17,6 +17,37 @@ const INPUT_SIZE: usize = 3;
 /// Flags bit 0: this frame ends an agent step.
 const STEP_END: u8 = 1;
 
+// The size limits of a recording (docs/recording-format.md, "Size limits"), shared by what
+// reads one and what writes one so the recorder can't write what `Recording::open` refuses.
+
+/// The most frames `meta.toml` may claim (about 77 hours at 60 fps): readers size what they
+/// decompress from it, and it can come from anyone.
+pub(crate) const MAX_FRAMES: u64 = 1 << 24;
+
+/// The most `start.state` may decompress to, whatever `meta.toml` says: far above any pinned
+/// core's savestate.
+pub(crate) const MAX_STATE_BYTES: u64 = 64 << 20;
+
+/// The most `inputs.bin` or `checks.bin` may decompress to, whatever `meta.toml` says.
+pub(crate) const MAX_LOG_BYTES: u64 = 256 << 20;
+
+/// Why a finished recording of `frames` frames, checked every `every` frames with `vars` RAM
+/// variables, would be over the size limits; `None` when it is within them.
+pub(crate) fn over_limit(frames: u64, every: u32, vars: usize) -> Option<String> {
+    if frames > MAX_FRAMES {
+        return Some(format!("{frames} frames; the most is {MAX_FRAMES}"));
+    }
+    // A last check follows the last frame, hence rounding up.
+    let checks = frames.div_ceil(u64::from(every));
+    [
+        ("inputs.bin", inputs_len(frames)),
+        ("checks.bin", checks_len(checks, vars)),
+    ]
+    .into_iter()
+    .find(|&(_, len)| len > MAX_LOG_BYTES)
+    .map(|(name, len)| format!("{name} would be {len} bytes; the most is {MAX_LOG_BYTES}"))
+}
+
 /// The uncompressed size of `inputs.bin` for `frames` frames.
 pub(crate) fn inputs_len(frames: u64) -> u64 {
     frames
@@ -219,6 +250,21 @@ mod tests {
         assert!(error.contains("frame 1 has unknown flags 0x80"), "{error}");
         assert!(Input::decode_all(&data[..data.len() - 1], path).is_err());
         assert!(Input::decode_all(b"GTHCHECK", path).is_err());
+    }
+
+    #[test]
+    fn the_limits_are_exact() {
+        assert_eq!(over_limit(MAX_FRAMES, 60, 5), None);
+        let error = over_limit(MAX_FRAMES + 1, 60, 5).unwrap();
+        assert!(error.contains("the most is 16777216"), "{error}");
+        // bench.py's checks_every = 1 with 5 RAM variables: 69 bytes a check.
+        let most = (MAX_LOG_BYTES - 12) / 69;
+        assert_eq!(over_limit(most, 1, 5), None);
+        let error = over_limit(most + 1, 1, 5).unwrap();
+        assert!(error.starts_with("checks.bin would be"), "{error}");
+        // The last, partial interval has a check of its own.
+        assert_eq!(over_limit(most * 2, 2, 5), None);
+        assert!(over_limit(most * 2 + 1, 2, 5).is_some());
     }
 
     #[test]

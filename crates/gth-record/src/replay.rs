@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use gth_config::GameConfig;
 use gth_core::Core;
 
-use crate::format::{Check, Input, checks_len, inputs_len};
+use crate::format::{Check, Input, MAX_LOG_BYTES, MAX_STATE_BYTES, checks_len, inputs_len};
 use crate::meta::Meta;
 use crate::{Error, Result, content_identity, format_error, io_error, sha1_hex};
 
@@ -39,13 +39,6 @@ fn migrate_game_toml(version: u32, text: String) -> String {
         text
     }
 }
-
-/// The most `start.state` may decompress to, whatever `meta.toml` says: far above any pinned
-/// core's savestate (docs/recording-format.md, "Size limits").
-const MAX_STATE_BYTES: u64 = 64 << 20;
-
-/// The most `inputs.bin` or `checks.bin` may decompress to, whatever `meta.toml` says.
-const MAX_LOG_BYTES: u64 = 256 << 20;
 
 /// The largest window a file's zstd header may ask the decoder to allocate (8 MiB, above
 /// the recorder's level).

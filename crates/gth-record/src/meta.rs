@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::format::MAX_FRAMES;
 use crate::{Result, format_error};
 
 /// The recording format version this build writes. Bump it when any file's layout or meaning
@@ -17,10 +18,6 @@ pub const FORMAT_VERSION: u32 = 2;
 
 /// The oldest recording format version this build reads.
 pub const OLDEST_FORMAT_VERSION: u32 = 1;
-
-/// The most frames `meta.toml` may claim (about 77 hours at 60 fps): readers size what they
-/// decompress from it, and it can come from anyone.
-const MAX_FRAMES: u64 = 1 << 24;
 
 /// The parsed `meta.toml` (docs/recording-format.md, "meta.toml").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

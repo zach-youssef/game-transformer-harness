@@ -529,6 +529,36 @@ fn files_that_expand_past_their_limits_are_refused() {
 }
 
 #[test]
+fn the_recorder_stops_where_open_would_refuse() {
+    let _serial = serial();
+    let dir = TempDir::new();
+    // So many RAM variables that checks.bin reaches its 256 MiB ceiling within 300 frames.
+    let mut game = game();
+    let var = *game.ram.values().next().unwrap();
+    let vars = 100_000;
+    for i in game.ram.len()..vars {
+        game.ram.insert(format!("filler{i}"), var);
+    }
+    let most = ((256u64 << 20) - 12) / (24 + 9 * vars as u64);
+    let most = u32::try_from(most).unwrap();
+    let content = content(&dir.0);
+    let mut core = load(&game, &content);
+    let path = dir.0.join("big.gthrec");
+    let mut recorder = Recorder::create(&path, &mut core, &game, Some(&content), info(1)).unwrap();
+    recorder.run(&mut core, most - 1, 0).unwrap();
+    // Two frames would pass the ceiling: none of the step runs, and one still fits.
+    let error = recorder.run(&mut core, 2, 0).unwrap_err();
+    assert!(matches!(error, Error::Mismatch { .. }), "{error}");
+    assert!(error.to_string().contains("checks.bin would be"), "{error}");
+    assert_eq!(recorder.frames(), u64::from(most - 1));
+    recorder.run(&mut core, 1, 0).unwrap();
+    assert!(recorder.run(&mut core, 1, 0).is_err());
+    let path = recorder.finish(&mut core).unwrap();
+    let recording = Recording::open(&path).unwrap();
+    assert_eq!(recording.meta.frames, u64::from(most));
+}
+
+#[test]
 fn a_core_that_repeats_its_frame_replays_the_same_frames() {
     let _serial = serial();
     let dir = TempDir::new();

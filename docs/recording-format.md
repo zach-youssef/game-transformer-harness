@@ -39,8 +39,15 @@ refuses a file that expands further (`Error::Format`):
 An `inputs.bin` or `checks.bin` whose size would pass 256 MiB is refused without being
 decompressed, and no file's zstd window may exceed 8 MiB. The
 256 MiB ceiling can bind first for `checks.bin`: with a small `checks_every` and several RAM
-variables, a very long recording passes it and is refused. The recorder enforces none of
-these limits.
+variables, a very long recording passes it and is refused.
+
+The recorder enforces the same limits (shared constants), so it writes nothing `open` refuses
+for size. `create` refuses a start state over 64 MiB. A step (`run`, `run_sticky`) that would
+take the finished recording past the frame limit or either log's 256 MiB fails with
+`Error::Mismatch` before any of its frames run; the recorder is not failed, and `finish`
+completes the recording as it was. It doesn't split: a caller that records longer starts
+another recording. A caller that drops the recorder on the error instead leaves it
+incomplete.
 
 For scale, the largest start states measured on the pinned cores are 1,036,288 bytes
 (Genesis Plus GX: Lightening Force, Thunder Force III, Truxton), 298,894 bytes on FBNeo
