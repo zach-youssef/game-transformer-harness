@@ -57,6 +57,15 @@ cargo check -p gth-play --no-default-features   # without its desktop feature (d
   `android/` with its committed Gradle wrapper (docs/android.md, "Building", which also has
   the command that checks the Android-only Rust on a Mac without an NDK). Neither uploads an
   APK. Gradle and its plugin and library versions follow the two-week rule too.
+- The `android` job also lints `gth-play` (without its desktop feature), `gth-core` and
+  `gth-record` for the target, through plain `CC`, `AR` and linker variables pointing at the
+  NDK's clang (no cargo-ndk), and builds the headless tools for a phone: `gth-verify`
+  (docs/human-play.md, "Verifying elsewhere: gth-verify") and the test core
+  `libgth_testcore.so`, uploaded as the artifact `gth-android-tools` (those two files, never
+  an APK or a real core). An artifact loses file modes, so make `gth-verify` executable
+  before pushing it to a phone:
+  `gh run download <run id> -n gth-android-tools -D <dir> && chmod +x <dir>/gth-verify`,
+  then `adb push`.
 - The cores workflow (`.github/workflows/cores.yml`) builds the real cores in `cores.lock`
   when the lock or the build script changes, and publishes them from main only
   (docs/cores.md). Its harness setup (`.github/actions/harness`) repeats CI's setup-uv and uv

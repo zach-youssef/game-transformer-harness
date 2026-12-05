@@ -54,6 +54,11 @@ CI (`.github/workflows/ci.yml`, docs/development.md) runs `cargo fmt --check`, c
 that needs one of those skips there (ROMs) or doesn't run there (GPU), and whatever it covers
 that the test core can reproduce gets a test-core test too, so CI still checks it.
 
+CI's `android` job runs no Android code: it cross-builds for `aarch64-linux-android`, lints
+`gth-android`, `gth-play`, `gth-core` and `gth-record` for the target, checks the libraries'
+and binaries' ELF headers, and uploads `gth-verify` and `libgth_testcore.so` as the
+`gth-android-tools` artifact, for running on a phone over `adb` (docs/development.md).
+
 ## ROM tests
 
 A test that needs a user's ROM is a pytest test taking the `rom` fixture (`cargo test` can't

@@ -138,6 +138,48 @@ jobs:
             exit 1
           fi
 
+      # gth-android builds these as dependencies but its clippy step doesn't lint them; their
+      # Android-only lines (and gth-play without its desktop feature) are linted here.
+      - name: cargo clippy (android, gth-android's dependencies)
+        run: |
+          cargo clippy --locked --target aarch64-linux-android \
+            -p gth-play -p gth-core -p gth-record --no-default-features -- -D warnings
+
+      # Headless tools for a phone over adb: gth-verify replays and rerecords recordings there
+      # (docs/human-play.md, "Verifying elsewhere: gth-verify"), and the test core lets it
+      # load a core without a real one. Two commands, since gth-play must build without its default
+      # (desktop) feature.
+      - name: cargo build (android tools)
+        run: |
+          cargo build --locked --release --target aarch64-linux-android \
+            -p gth-play --no-default-features --bin gth-verify
+          cargo build --locked --release --target aarch64-linux-android -p gth-testcore
+
+      - name: Check the android tools
+        run: |
+          dir=target/aarch64-linux-android/release
+          for f in "$dir/gth-verify" "$dir/libgth_testcore.so"; do
+            "$NDK_BIN/llvm-readelf" -h -d "$f" > "$RUNNER_TEMP/elf.txt"
+            grep -q 'Machine:.*AArch64' "$RUNNER_TEMP/elf.txt" \
+              || { echo "$f is not AArch64" >&2; exit 1; }
+            echo "$f:"
+            grep NEEDED "$RUNNER_TEMP/elf.txt" || true
+            if grep -q 'libc++_shared' "$RUNNER_TEMP/elf.txt"; then
+              echo "$f needs libc++_shared, which a phone doesn't have" >&2
+              exit 1
+            fi
+          done
+
+      # The two tools only: never an APK or a real core (docs/android.md, "Cores and
+      # licences"). The files land at the artifact's root.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gth-android-tools
+          path: |
+            target/aarch64-linux-android/release/gth-verify
+            target/aarch64-linux-android/release/libgth_testcore.so
+          if-no-files-found: error
+
   # The Kotlin app (docs/android.md, "Building"): compiled, linted and unit-tested without
   # cores and without the native library. No APK is uploaded, ever: a core-bundled APK is
   # built locally and never distributed (docs/android.md, "Cores and licences").
