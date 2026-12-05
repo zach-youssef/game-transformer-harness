@@ -8,9 +8,8 @@ it counts. A recording that replays with no desync is `verified` and may feed
 **State of this document.** The protocol below is the contract between the app's upload
 client (task B5, `android/.../upload/`) and the receiver (task C1,
 `python/gtharness/receive.py`). Its names, sizes, patterns and wire types exist as code on
-both sides, with shared test vectors. The server, pairing and the verify worker are stubs
-marked `TODO(C1)`; the client's requests are stubs marked `TODO(B5)`. Sections C1 still has
-to write are marked.
+both sides, with shared test vectors. The receiver is implemented; the client's requests are
+stubs marked `TODO(B5)` until B5 lands, and the "Client" section is B5's to write.
 
 ## Security model
 
@@ -29,7 +28,8 @@ The receiver takes files from the network and then runs an emulator on them, so:
   directory name are checked against fixed patterns, and the game must be one the repo has.
   The uploaded `game.toml` is client data like the rest, and it names files (content,
   parents, BIOS) and a core, so nothing in it is ever used: it is only compared, byte for
-  byte, with the checkout's `games/<id>/game.toml`. A replay takes those names from the
+  byte, with the canonical form (`GameConfig.to_toml()`, what a recorder writes) of the
+  checkout's `games/<id>/game.toml`. A replay takes those names from the
   checkout's file and the core from `cores.lock`; a recording whose `game.toml` differs is
   stored but never replayed (`unverifiable`). Every destination is resolved and checked to
   lie under the inbox, and nothing is ever overwritten.
@@ -49,7 +49,15 @@ gth receive pair --adb
 
 makes (or reuses) the receiver's certificate and token in `<config dir>/receiver/` and
 writes `pairing.json` into the app's files (`adb shell run-as io.github.zoeyyoussef.gth`,
-which needs a debug build):
+which needs a debug build), then reads it back to check it. `<config dir>` is the user
+config file's directory (`GTH_CONFIG`'s, else `~/.config/gtharness`; docs/roms.md). The
+certificate is an EC P-256 key self-signed for 100 years, since the phone pins it rather
+than trusting its dates. The key, certificate and token are files with `0600` permissions
+in a `0700` directory, made once and reused, so pairing again (a new phone, a reinstalled
+app) keeps an already paired phone working; delete the directory to revoke them. `--host`
+sets the fallback address (default: the LAN interface's, the one `serve` binds) and
+`--port` the port. Without `--adb` nothing is sent, and the certificate's fingerprint is
+printed. The pairing:
 
 ```json
 {
@@ -72,18 +80,28 @@ pinned certificate is not the Mac.
 Base `https://<host>:<port>/v1`. Bodies and responses are JSON (`application/json`) except
 a file's bytes. Every request is safe to repeat.
 
-A recording's **key** is the SHA-256 of its `meta.toml` bytes, 64 lowercase hex digits.
-`meta.toml` holds the hashes of the other files and is written last
-(docs/recording-format.md), so a key names exactly one complete recording.
+A recording's **key** is the SHA-256 of its manifest's lines, 64 lowercase hex digits: the
+ASCII bytes `<name> <sha256>\n` for each of the five files in upload order (below), each
+`<sha256>` the file's SHA-256 in lowercase hex, and nothing else. It covers every file's
+bytes (`meta.toml` alone wouldn't: it holds no hash of `inputs.bin` or `checks.bin`), so a
+key names exactly one complete recording. The phone computes it before uploading anything.
 
 | Request | Body | Success |
 |---|---|---|
 | `GET /recordings/{key}` | none | `200` and a status (below). A key never seen is `uploading` with all five files missing |
-| `PUT /recordings/{key}/files/{name}` | the file's bytes, with `Content-Length` and `X-Sha256: <hex of the body>` | `200 {"stored": true}`. The same content again changes nothing |
+| `PUT /recordings/{key}/files/{name}` | the file's bytes, with `Content-Length` and `X-Sha256: <hex of the body>` | `200 {"stored": true}`. The same content again changes nothing, also once the key is committed |
 | `POST /recordings/{key}/commit` | `{"dir_name": "<name>.gthrec", "files": {"<name>": "<sha256>", ...all five}}`, with `Content-Length` | `200` and a status. Committing again with the same `dir_name` returns the current status, also after the receiver restarted |
 
 `{name}` is one of `game.toml`, `start.state`, `inputs.bin`, `checks.bin`, `meta.toml`,
-uploaded in that order.
+uploaded in that order. A commit with files still missing answers `uploading` with
+`missing_files`, as a `GET` would.
+
+A commit checks, in order: that the key is the manifest's (`key-mismatch`); that every file
+is staged (else `uploading`) with the manifest's hash (`bad-recording`); that `meta.toml`
+parses, claims at most 1,000,000 frames, names a game the checkout has (`bad-recording`)
+and names parents and clips that pass the `dir_name` pattern (`bad-dir-name`); that the
+recording opens with every check of docs/recording-format.md and its decompression caps
+(`bad-recording`); and that no recording has the `dir_name` yet (`name-taken`).
 
 ### Statuses
 
@@ -106,10 +124,15 @@ uploaded in that order.
 | `unverifiable` | Couldn't be replayed here (`reason`) | keeps its copy; shows the reason |
 
 `game_config_matches` (from commit on) says whether the uploaded `game.toml` is identical to
-the repo's `games/<id>/game.toml`. `false` means the app's bundled game list and the Mac's
-checkout differ: the recording is stored and reported `unverifiable` until they agree
-(security model above). `unverifiable` recordings are tried again each time the receiver
-starts, so a status can still change from it. A status the client doesn't know is not
+the canonical form of the repo's `games/<id>/game.toml`, compared again at each verify.
+`false` means the app's bundled game list and the Mac's checkout differ: the recording is
+stored and reported `unverifiable` until they agree (security model above). Recordings are
+replayed one at a time, oldest commit first, each in a process of its own that is stopped
+(`unverifiable`) if it runs past a minute plus ten seconds per minute of game time. That
+allows replay at 6x realtime; the slowest game measured, `ddp3` on the pinned FBNeo,
+replays at about 21x on an M4 Mac under load.
+`unverifiable` recordings are tried again each time the receiver starts, so a status can
+still change from it. A status the client doesn't know is not
 final: it asks again later.
 
 **Requests for one recording may overlap** (the phone repeats a request whose answer it
@@ -125,8 +148,22 @@ is in `verified/`: a move that a crash interrupted is finished first.
 
 ### Refusals
 
-A refused request answers `{"error": "<for a person>", "code": "<slug>"}`. `4xx` is final (a
-retry would be refused again; the app shows it), `5xx` and a failed connection are retried.
+A refused request answers `{"error": "<for a person>", "code": "<slug>"}`. The refusals
+about a recording (400, 409, 411, 413, 422) are final for it: a retry would be refused again,
+and the app shows it. 401, 403 and 404 say nothing about the recording (a wrong token, the
+wrong network, a receiver of another version): they block every upload until the pairing,
+network or receiver changes, and the app retries later. `5xx` and a failed connection are
+retried.
+
+The receiver reads a refused request's body to its end before answering (up to the file's
+cap for one of the five files, the commit's otherwise), so a client that sends the whole
+body first still gets the answer, except where reading it is the problem: a peer off the LAN
+(403), no usable `Content-Length` (411), or one over the cap (413). Those bodies are never
+read as a request, and the connection closes after the answer (`Connection: close`). Every
+connection closes lingering: the receiver ends its sending side, then discards what the
+client still sends (at most 1 MiB, for at most 2 s) until the client closes, since a close
+with unread bytes would make TCP send a reset that can destroy the answer before the client
+reads it.
 
 | Status | `code` | When |
 |---|---|---|
@@ -136,13 +173,15 @@ retry would be refused again; the app shows it), `5xx` and a failed connection a
 | 400 | `bad-manifest` | the commit body isn't `{dir_name, files}` with exactly the five files and hex hashes |
 | 401 | `unauthorized` | a missing or wrong token |
 | 403 | `forbidden-peer` | the peer isn't on the LAN |
-| 409 | `conflict` | different content for a file already uploaded under this key, a PUT after commit, or a commit of a committed key under another `dir_name` |
+| 404 | `not-found` | no such request (method and path) |
+| 409 | `conflict` | different content for a file already uploaded or committed under this key, or a commit of a committed key under another `dir_name` |
 | 409 | `name-taken` | a recording with another key already has this `dir_name` |
 | 411 | `length-required` | a PUT or commit without `Content-Length` (chunked bodies included) |
 | 413 | `too-large` | `Content-Length` over the file's cap, or over the commit's |
 | 422 | `bad-dir-name` | `dir_name` (or a parent or clip name inside `meta.toml`) fails the pattern |
-| 422 | `key-mismatch` | the key isn't the SHA-256 of the uploaded `meta.toml` |
+| 422 | `key-mismatch` | the key isn't the SHA-256 of the manifest's lines |
 | 422 | `bad-recording` | a file's hash differs from the manifest, the recording doesn't open, has too many frames or names an unknown game |
+| 500 | `internal` | the receiver failed (logged on the Mac); retried |
 
 **`dir_name`** is kept as the phone names it, because rewind clips name their parent by
 directory name (`[branch] parent`, `[[rewind]] clip`). It must match
@@ -165,9 +204,14 @@ minutes, about 18,000 frames).
 
 Both sides test the same ones (`tests/test_receive.py`, `ProtocolTest.kt`):
 
-- the key of the bytes `abc` is
-  `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad`; its uppercase form is
-  not a key;
+- a recording whose five files all have the SHA-256 of no bytes
+  (`e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`) has the key
+  `5ac6fd4c0fefbf2e55f03e007355e4f25ba09bcfeaa5956d46d817c01d7552ed`;
+- the app's test recording (`android/app/src/test/resources/upload/`, file hashes
+  `0fc0cd6d…`, `826d5882…`, `8a3865ec…`, `25581aaf…`, `e9a8a018…` in upload order) has the key
+  `900989b535d7b6759dfcdfe3edf614c5461f54050bcd4b0bb5104ae697e77476`;
+- `ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad` (the SHA-256 of `abc`)
+  is a key; its uppercase form is not;
 - acceptable names: `gunhed-20261204T101500Z-4242-0000.gthrec`,
   `gunhed-20261204T101500Z-4242-0000-rewind-001.gthrec`;
 - refused names: `../x.gthrec`, `a/b.gthrec`, `/abs.gthrec`, `.hidden.gthrec`,
@@ -176,22 +220,84 @@ Both sides test the same ones (`tests/test_receive.py`, `ProtocolTest.kt`):
 
 ## Files on the Mac
 
-*C1 fills in the details.* Under `--inbox`:
+Under `--inbox`:
 
-```
-.staging/<key>/<name>            an upload in progress
-keys/<key>.json                  written at commit, before the files move: dir_name, game_id, then the outcome
-received/<dir_name>/             committed, waiting for or in its verify (and unverifiable ones)
-verified/<game_id>/<dir_name>/   replayed with no desync: what export-shards reads
-desynced/<dir_name>/             kept for the investigation, with its first bad frame in the receipt
-receipts.jsonl                   one line per outcome (a log; keys/ is what the receiver reads)
-```
+| Path | Holds |
+|---|---|
+| `.staging/<key>/<name>` | an upload in progress |
+| `.staging/.partial/` | PUT bodies being received, renamed into place once whole and checked |
+| `keys/<key>.json` | the key's record, written at commit before the files move: `dir_name`, `game_id`, `game_config_matches`, the manifest's `files`, the commit time, then the outcome |
+| `received/<dir_name>/` | committed, waiting for or in its verify, and `unverifiable` ones |
+| `verified/<game_id>/<dir_name>/` | replayed with no desync: what `gth export-shards` reads |
+| `desynced/<dir_name>/` | kept for the investigation; the frame and detail are in its record and receipt |
+| `receipts.jsonl` | one JSON line per outcome (a log; `keys/` is what the receiver reads) |
+
+A record is only ever replaced whole (a temporary file, fsync, rename, directory fsync), and
+every rename of a staged file or recording directory is followed by syncing both directories. A
+commit writes the record, then renames `.staging/<key>` to `received/<dir_name>`; a verify
+writes the outcome, then moves the directory. A crash between the two is finished by the
+next request for the key or the next start, so the record is the truth.
+
+A verify replays the recording in a spawned process (one core per process), with:
+
+- the core `cores.lock` pins, loaded from `<data dir>/cores/` and checked against the
+  pinned hash;
+- the content, found as `gth` finds it (`--rom-dir`, `GTH_ROM_DIR` or the user config);
+- the BIOS from `<data dir>/system/`.
+
+Each comes from this machine, never from the upload. When one is missing, or the uploaded
+`game.toml` differs, the outcome is `unverifiable` with the reason, and the recording stays
+in `received/` to be tried again at the next start.
 
 ## Running the receiver
 
-*C1 writes this section:* `gth receive serve --inbox DIR --data-dir D [--rom-dir R] [--port
-P] [--bind ADDR]`, the macOS firewall prompt on the first listen, an optional LaunchAgent,
-what other OSes lack (no mDNS advert), and what to do with a `desynced` recording.
+```sh
+gth receive serve --inbox ~/gth-inbox --data-dir data [--rom-dir ~/roms] [--port 47873] [--bind ADDR]
+```
+
+It serves HTTPS on the LAN interface's address (`--bind` picks another; `0.0.0.0` and `::`
+are refused) and prints the address and the certificate's fingerprint. On macOS it
+advertises itself over mDNS with `dns-sd -R`. It verifies what the last run left waiting
+before new uploads. It needs `gth receive pair` first, and `gth cores fetch data` for the
+cores (docs/cores.md). Exit status: 0 on Ctrl-C, 2 on a usage or config error.
+
+- **macOS firewall.** The first time it listens, macOS asks whether Python may accept
+  incoming connections: allow it, or the phone can't connect.
+- **Running at login** (optional): a LaunchAgent in
+  `~/Library/LaunchAgents/io.github.zoeyyoussef.gth.receive.plist`, loaded with
+  `launchctl bootstrap gui/$(id -u) <plist>`. Replace the `/ABSOLUTE/PATH/TO` paths:
+
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+    <key>Label</key><string>io.github.zoeyyoussef.gth.receive</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/ABSOLUTE/PATH/TO/checkout/.venv/bin/gth</string>
+      <string>receive</string><string>serve</string>
+      <string>--inbox</string><string>/ABSOLUTE/PATH/TO/inbox</string>
+      <string>--data-dir</string><string>/ABSOLUTE/PATH/TO/checkout/data</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardErrorPath</key><string>/ABSOLUTE/PATH/TO/inbox/receive.log</string>
+  </dict>
+  </plist>
+  ```
+
+- **Other OSes.** The receiver runs, but advertises nothing over mDNS: the phone uses the
+  host and port it was paired with.
+- **A `desynced` recording** is in `desynced/<dir_name>/`, with its first bad frame and the
+  detail in `keys/<key>.json` and `receipts.jsonl`. It is never exported, and the phone
+  keeps its copy. It usually means the app's core build or core options differ from the
+  Mac's in a way that changes emulation: compare `[core]` in its `meta.toml` with
+  `cores.lock`, and step through the frames before the desync with
+  `gtharness.record.Replayer` (`run_to`, `native_frame`, `memory`).
+- **An `unverifiable` recording** says why in its status. Fetch the core, add the ROM or
+  BIOS, or update the app or the checkout so their `game.toml` files agree, then restart the
+  receiver, which tries it again.
 
 ## Client
 
